@@ -54,6 +54,21 @@ describe 'Using firestore-opentelemetry' do
       end
     end
 
+    it 'adds OpenTelemetry database semantic convention attributes' do
+      db.doc('users/alice/notes/n1').get
+      db.col('users').get.to_a
+
+      get = span('DocumentReference.Get')
+      _(get.attributes['db.system.name']).must_equal 'gcp.firestore'
+      _(get.attributes['db.operation.name']).must_equal 'DocumentReference.Get'
+      _(get.attributes['db.collection.name']).must_equal 'notes'
+      _(span('Query.Get').attributes['db.collection.name']).must_equal 'users'
+
+      rpc = span('BatchGetDocuments')
+      _(rpc.attributes['db.system.name']).must_equal 'gcp.firestore'
+      _(rpc.attributes['db.operation.name']).must_equal 'BatchGetDocuments'
+    end
+
     it 'falls back to the default endpoint when no host is configured' do
       db = Google::Cloud::Firestore::Client.new(Google::Cloud::Firestore::Service.new(host: nil))
       db.doc('users/alice').get
@@ -62,7 +77,7 @@ describe 'Using firestore-opentelemetry' do
     end
 
     it 'records a failed RPC and re-raises the error' do
-      db.service.fail_next = true
+      db.service.fail_next
 
       _ { db.doc('users/alice').get }.must_raise StandardError
       _(span('BatchGetDocuments').status.code).must_equal OpenTelemetry::Trace::Status::ERROR

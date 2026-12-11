@@ -21,12 +21,17 @@ module OpenTelemetry
       # - `lazy: true` is for methods that return `enum_for(...)` when called
       #   without a block. Block-less calls pass straight through; the span
       #   starts only when the Enumerator is iterated and the method is
-      #   re-invoked with a block.
+      #   re-invoked with a block. It may also be a Proc that receives the
+      #   method's positional arguments, for methods that are lazy only for
+      #   some arguments (Transaction#get is eager for a document, lazy for a query).
+      # - `as:` is either a span name or a Proc that receives the positional
+      #   arguments and returns one.
+      # - `attributes:` are static attributes added to every span of the method.
       module Patch
-        def traces(*method_names, as:, lazy: false, counts: nil, path: false)
+        def traces(*method_names, as:, lazy: false, counts: nil, path: false, attributes: nil)
           method_names.each do |method_name|
             traced_methods[method_name] = as
-            define_traced_method(method_name, as, lazy: lazy, counts: counts, path: path)
+            define_traced_method(method_name, as, lazy: lazy, counts: counts, path: path, attributes: attributes)
           end
         end
 
@@ -46,11 +51,14 @@ module OpenTelemetry
 
         private
 
-        def define_traced_method(method_name, span_name, lazy:, counts:, path:)
+        def define_traced_method(method_name, span_name, lazy:, counts:, path:, attributes:)
           define_method(method_name) do |*args, **kwargs, &block|
-            return super(*args, **kwargs, &block) if lazy && block.nil?
+            if block.nil? && lazy && (lazy == true || lazy.call(*args))
+              return super(*args, **kwargs, &block)
+            end
 
-            SpanRecorder.operation(span_name, receiver: self, path: path) do |span|
+            name = span_name.is_a?(String) ? span_name : span_name.call(*args)
+            SpanRecorder.operation(name, receiver: self, path: path, attributes: attributes) do |span|
               next super(*args, **kwargs, &block) unless counts && block
 
               count = 0
