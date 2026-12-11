@@ -54,6 +54,13 @@ describe 'firestore-opentelemetry の使い方' do
       end
     end
 
+    it 'host を指定していないとき（本物の既定）は、既定のエンドポイントを属性に入れる' do
+      db = Google::Cloud::Firestore::Client.new(Google::Cloud::Firestore::Service.new(host: nil))
+      db.doc('users/alice').get
+
+      _(span('DocumentReference.Get').attributes['gcp.firestore.settings.host']).must_equal 'firestore.googleapis.com:443'
+    end
+
     it 'RPCが失敗したら、例外を記録してそのまま再送出する' do
       db.service.fail_next = true
 
@@ -66,7 +73,7 @@ describe 'firestore-opentelemetry の使い方' do
   describe 'with_attributes: 利用者が文脈の属性を足す' do
     it 'ブロック内で起きたFirestoreのスパン全部に属性が付く' do
       OpenTelemetry::Instrumentation::Firestore.with_attributes('app.tenant_id' => 't-42') do
-        db.doc('users/alice').set(name: 'Alice')
+        db.doc('users/alice').set({ name: 'Alice' })
       end
 
       _(spans.map(&:name)).must_equal ['Commit', 'Batch.Commit', 'DocumentReference.Set']

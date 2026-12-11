@@ -11,6 +11,9 @@ module OpenTelemetry
       module SpanRecorder
         extend self
 
+        # Service#host は利用者が指定しないと nil になる。その場合に gapic クライアントが使う接続先。
+        DEFAULT_HOST = 'firestore.googleapis.com:443'
+
         def operation(name, receiver:, path: false, &block)
           attributes = base_attributes(service_of(receiver))
           attributes['gcp.firestore.document_path'] = receiver.path if path && config[:record_document_paths]
@@ -58,7 +61,7 @@ module OpenTelemetry
             'gcp.resource.name' => "//firestore.googleapis.com/projects/#{service.project}/databases/#{service.database}",
             'gcp.firestore.settings.project_id' => service.project,
             'gcp.firestore.settings.database_id' => service.database,
-            'gcp.firestore.settings.host' => service.host
+            'gcp.firestore.settings.host' => service.host || DEFAULT_HOST
           }
           attributes['peer.service'] = config[:peer_service] if config[:peer_service]
           attributes.merge(Firestore.attributes)

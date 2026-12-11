@@ -9,3 +9,7 @@ group :test do
   gem 'opentelemetry-sdk', '~> 1.5'
   gem 'rake'
 end
+
+group :integration do
+  gem 'google-cloud-firestore', '~> 3.0'
+end

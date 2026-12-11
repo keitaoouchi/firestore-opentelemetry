@@ -52,12 +52,22 @@ gRPCクライアントには公式の拡張点 `interceptors` があるが、RES
 ## 既知の課題
 
 - contribの作者ガイドは、小さなメソッドやオブジェクトを増やさないよう求めている（計装される側の性能と、バックトレースの長さのため）。`define_method` と SpanRecorder の構成が許容範囲か、benchmark-ipsで測る。必要なら、生成するメソッドを `module_eval` の文字列定義に変える（Forwardableと同じ手法）。
-- 本物のgemでは、`DocumentReference` などの `service` メソッドが非公開の可能性がある。
-- ストリーミングRPCを `Enumerator` で包む方式が、本物のgRPCストリームでも成り立つかを確かめる。
+
+## テストの二層
+
+- **単体テスト**（`rake test`）: 偽のFirestore（`test/support/fake_firestore.rb`）に当てる。偽物は、本物の呼び出しの入れ子・alias・遅延Enumerator・引数の形だけを再現したもの。設計の探索と、速い回帰確認に使う。
+- **統合テスト**（`rake test:integration`）: 本物の google-cloud-firestore を、Firestoreエミュレータに当てる。偽物と同じ定数を定義するため、別プロセスで動かす。
+
+### エミュレータで確かめたこと（google-cloud-firestore 3.3.0）
+
+- 操作スパンとRPCスパンの入れ子が、偽物で想定したとおりに出る（`DocumentReference.Set > Batch.Commit > Commit`、`DocumentReference.Get > BatchGetDocuments`）。
+- ストリーミングRPCを `Enumerator` で包む方式は、本物のgRPCストリームでも成り立つ。`DocumentReference#get` が `.first` で列挙を途中で抜けても、RPCスパンは閉じる。
+- `Service#host` は、利用者が指定しないと `nil` になる。その場合は、gapicクライアントの既定の接続先 `firestore.googleapis.com:443` を属性に入れる。
+- `DocumentReference#set(data, merge: nil)` は、`set(name: 'Alice')` と波括弧を省くと、計装の有無にかかわらず `ArgumentError` になる（Ruby 3のキーワード引数の分離による）。偽物は当初これを受け付けていたので、本物と同じシグニチャーに直した。偽物を使う以上、こうしたずれは統合テストで拾うしかない。
 
 ## 上流への追従（案）
 
 - `compatible` で最小バージョンを宣言する。
 - Appraisalで、最小版と最新版の2点をテストする。最新版はRenovateで自動更新する。
-- 毎晩、最新版でテストを回す。
-- `traced_methods` を使い、本物のgemに対して「対象メソッドが存在し、引数の形が変わっていない」「計装対象の別名が増えていない（`UnboundMethod#original_name` で検出）」を確かめる契約テストを置く。
+- 毎晩、最新版でテストを回す（`.github/workflows/ci.yml` の `schedule`）。
+- 契約テスト（`test/integration/patch_contract_test.rb`）で、`traced_methods` と本物のgemを突き合わせ、「対象メソッドが上流にまだ存在する」「計装対象の別名が上流で増えていない（`UnboundMethod#original_name` で検出）」を確かめる。引数の形の比較は未実装。
