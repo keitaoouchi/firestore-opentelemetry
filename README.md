@@ -15,7 +15,7 @@ DocumentReference.Set          (internal)  operation span: one per public API ca
 
 ## Requirements
 
-- Ruby 3.1 or later
+- Ruby 3.3 or later
 - google-cloud-firestore 2.13.0 or later
 
 ## Usage

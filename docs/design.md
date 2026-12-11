@@ -69,7 +69,7 @@ The gRPC client has an official extension point, `interceptors`, but the REST cl
 | Attribute names | `gcp.firestore.*`, as in the Java client | One set of names across languages, so dashboards carry over. |
 | Database semantic conventions | Emitted alongside `gcp.firestore.*` | Generic database dashboards and APM tools pick up `db.*` attributes. |
 | Minimum google-cloud-firestore | 2.13.0 | The oldest release where the contract tests pass. BulkWriter, whose internals are patched, first shipped in 2.13.0. |
-| Minimum Ruby | 3.1 | The oldest Ruby still tested in CI. |
+| Minimum Ruby | 3.3 | The oldest Ruby branch still maintained upstream (3.2 reached end of life in April 2026). google-cloud-firestore 3.x itself requires 3.2 or later. |
 
 ### Database semantic conventions
 
