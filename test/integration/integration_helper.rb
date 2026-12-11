@@ -10,9 +10,26 @@ require 'minitest/autorun'
 require 'securerandom'
 require 'opentelemetry/sdk'
 require 'google/cloud/firestore'
+require 'google/cloud/firestore/v1'
+require 'grpc'
 require 'firestore-opentelemetry'
 
 abort 'FIRESTORE_EMULATOR_HOST is not set' unless ENV['FIRESTORE_EMULATOR_HOST']
+
+# The emulator rejects "admin" RPCs (ListCollectionIds, ListDocuments, BatchWrite)
+# unless the request carries `Authorization: Bearer owner`. google-cloud-firestore
+# sends no credentials in emulator mode, so add the header with a gRPC interceptor.
+class EmulatorOwnerAuth < GRPC::ClientInterceptor
+  %i[request_response client_streamer server_streamer bidi_streamer].each do |kind|
+    define_method(kind) do |metadata:, **, &block|
+      metadata['authorization'] = 'Bearer owner'
+      block.call
+    end
+  end
+end
+Google::Cloud::Firestore::V1::Firestore::Client.configure do |config|
+  config.interceptors = [EmulatorOwnerAuth.new]
+end
 
 EXPORTER = OpenTelemetry::SDK::Trace::Export::InMemorySpanExporter.new
 OpenTelemetry::SDK.configure do |c|

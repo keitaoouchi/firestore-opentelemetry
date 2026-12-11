@@ -15,7 +15,7 @@ Gem::Specification.new do |spec|
 
   spec.files = Dir.glob('lib/**/*.rb') + Dir.glob('*.md') + ['LICENSE']
   spec.require_paths = ['lib']
-  spec.required_ruby_version = '>= 3.2'
+  spec.required_ruby_version = '>= 3.1'
 
   spec.add_dependency 'opentelemetry-api', '~> 1.4'
   spec.add_dependency 'opentelemetry-instrumentation-base', '~> 0.23'

@@ -1,0 +1,26 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended"],
+  packageRules: [
+    {
+      description: "Only the newest version in Appraisals moves; the oldest is the supported minimum and changes by hand.",
+      matchFileNames: ["Appraisals"],
+      matchDepNames: ["google-cloud-firestore"],
+      labels: ["upstream"],
+    },
+  ],
+  customManagers: [
+    {
+      // Same pattern as opentelemetry-ruby-contrib: the last entry of
+      // `%w[<oldest> <latest>].each do |version|` is the version to bump.
+      customType: "regex",
+      description: "Update the latest google-cloud-firestore tested by Appraisal",
+      managerFilePatterns: ["/(^|/)Appraisals$/"],
+      matchStrings: [
+        "%w\\[(?:[0-9.]+\\s)+(?<currentValue>[0-9.]+)\\]\\.each do \\|version\\|\\n(?:.*\\n)*?\\s+gem '(?<depName>[^']+)', \"~> #\\{version\\}\"",
+      ],
+      datasourceTemplate: "rubygems",
+      versioningTemplate: "ruby",
+    },
+  ],
+}

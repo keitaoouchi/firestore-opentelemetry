@@ -49,10 +49,88 @@ describe 'the real google-cloud-firestore on the emulator' do
     _(attrs['gcp.firestore.settings.host']).must_equal ENV.fetch('FIRESTORE_EMULATOR_HOST')
   end
 
+  it 'derives db.collection.name from the real DocumentReference and Query' do
+    db.doc("#{collection}/alice").get
+    db.col(collection).get.to_a
+
+    _(span('DocumentReference.Get').attributes['db.collection.name']).must_equal collection
+    _(span('Query.Get').attributes['db.collection.name']).must_equal collection
+    _(span('RunQuery').attributes['db.system.name']).must_equal 'gcp.firestore'
+  end
+
   it 'applies with_attributes to every span on the real call path' do
     OpenTelemetry::Instrumentation::Firestore.with_attributes('app.tenant_id' => 't-42') do
       db.doc("#{collection}/alice").get
     end
     spans.each { |s| _(s.attributes['app.tenant_id']).must_equal 't-42' }
+  end
+end
+
+describe 'the rest of the instrumented surface on the emulator' do
+  include IntegrationHelpers
+
+  before do
+    db.doc("#{collection}/alice").set({ name: 'Alice', age: 30 })
+    EXPORTER.reset
+  end
+
+  it 'traces create, update, delete and subcollection listing' do
+    ref = db.doc("#{collection}/carol")
+    ref.create({ name: 'Carol' })
+    ref.update({ name: 'Caroline' })
+    ref.col('notes').add({ text: 'hi' })
+    ref.cols.to_a
+    ref.delete
+
+    names = spans.map(&:name)
+    %w[DocumentReference.Create DocumentReference.Update CollectionReference.Add
+       DocumentReference.ListCollections ListCollectionIds DocumentReference.Delete].each do |name|
+      _(names).must_include name
+    end
+  end
+
+  it 'traces list_documents' do
+    db.col(collection).list_documents.to_a
+    _(child_of?(span('ListDocuments'), span('CollectionReference.ListDocuments'))).must_equal true
+  end
+
+  it 'traces aggregate queries' do
+    _(db.col(collection).aggregate_query.add_count.get.first.get).must_equal 1
+    _(child_of?(span('RunAggregationQuery'), span('AggregationQuery.Get'))).must_equal true
+  end
+
+  it 'nests transaction reads and the commit under Transaction.Run' do
+    db.transaction do |tx|
+      tx.get("#{collection}/alice")
+      tx.get(db.col(collection)).to_a
+      tx.get_aggregate(db.col(collection).aggregate_query.add_count).to_a
+      tx.set("#{collection}/bob", { name: 'Bob' })
+    end
+
+    run = span('Transaction.Run')
+    _(run.attributes['gcp.firestore.transaction_type']).must_equal 'READ_WRITE'
+    %w[Transaction.Get.Document Transaction.Get.Query Transaction.Get.AggregationQuery Transaction.Commit].each do |name|
+      _(child_of?(span(name), run)).must_equal true, "#{name} is not a child of Transaction.Run"
+    end
+    _(span_names).wont_include 'Transaction.Get.Documents'
+  end
+
+  it 'traces the rollback when the transaction block raises' do
+    _ { db.transaction { |tx| tx.get("#{collection}/alice") && raise('boom') } }.must_raise RuntimeError
+    _(child_of?(span('Transaction.Rollback'), span('Transaction.Run'))).must_equal true
+  end
+
+  it 'parents BulkWriter commits on the scheduler thread to the enqueuing span' do
+    tracer = OpenTelemetry.tracer_provider.tracer('app')
+    writer = db.bulk_writer
+    tracer.in_span('import') do
+      writer.set("#{collection}/bulk1", { n: 1 })
+      writer.flush
+    end
+    writer.close
+
+    commit = span('BulkWriter.Commit')
+    _(child_of?(commit, span('import'))).must_equal true
+    _(child_of?(span('BatchWrite'), commit)).must_equal true
   end
 end

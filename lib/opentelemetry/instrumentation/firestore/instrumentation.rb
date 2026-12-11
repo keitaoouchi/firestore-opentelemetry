@@ -6,7 +6,7 @@ module OpenTelemetry
       # Registers the instrumentation so the SDK can find it via c.use or c.use_all.
       # Subclassing Base adds it to the registry (see Base.inherited).
       class Instrumentation < OpenTelemetry::Instrumentation::Base
-        MINIMUM_VERSION = Gem::Version.new('2.0.0')
+        MINIMUM_VERSION = Gem::Version.new('2.13.0')
 
         present { defined?(::Google::Cloud::Firestore::Service) }
         compatible { Gem::Version.new(::Google::Cloud::Firestore::VERSION) >= MINIMUM_VERSION }

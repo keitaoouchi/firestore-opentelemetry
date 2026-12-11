@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ruby: ["3.2", "3.3", "3.4"]
+        ruby: ["3.1", "3.2", "3.3", "3.4"]
     steps:
       - uses: actions/checkout@v4
 
@@ -43,7 +43,11 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8086 && exit 0; sleep 1; done
           cat emulator.log; exit 1
 
-      - name: Integration tests (real google-cloud-firestore on emulator)
-        run: bundle exec rake test:integration
+      # Runs the integration suite once per entry in Appraisals: the oldest
+      # supported google-cloud-firestore and the latest one.
+      - name: Integration tests (real google-cloud-firestore on the emulator)
+        run: |
+          bundle exec appraisal install
+          bundle exec appraisal rake test:integration
         env:
           FIRESTORE_EMULATOR_HOST: 127.0.0.1:8086
