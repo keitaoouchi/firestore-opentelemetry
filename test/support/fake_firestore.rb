@@ -78,7 +78,8 @@ module Google
         end
 
         def get = client.get_all(path).first
-        def set(data) = client.batch { |b| b.set(path, data) }
+        # Same signature as the real gem: a positional Hash plus the merge: keyword.
+        def set(data, merge: nil) = client.batch { |b| b.set(path, data, merge: merge) }
       end
 
       class Query
@@ -105,7 +106,7 @@ module Google
           @writes = []
         end
 
-        def set(path, data) = @writes << [path, data]
+        def set(path, data, merge: nil) = @writes << [path, data, merge]
         def commit = client.service.commit(@writes)
       end
     end

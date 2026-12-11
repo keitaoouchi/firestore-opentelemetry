@@ -52,12 +52,22 @@ The gRPC client has an official extension point, `interceptors`, but the REST cl
 ## Known issues
 
 - The contrib author's guide asks instrumentations not to add many small methods and objects, both for the instrumented library's performance and for backtrace length. Whether `define_method` plus SpanRecorder is acceptable needs measuring with benchmark-ips. If it isn't, the DSL can generate methods with string `module_eval` instead, as Forwardable does.
-- In the real gem, `service` on `DocumentReference` and friends may be private.
-- Wrapping streaming RPCs in an `Enumerator` still needs to be verified against real gRPC streams.
 
-## Keeping up with upstream (proposal)
+## Two layers of tests
+
+- **Unit tests** (`rake test`) run against a fake Firestore (`test/support/fake_firestore.rb`) that reproduces only the real gem's call nesting, aliases, lazy Enumerators and method signatures. They are for exploring the design and for fast regression checks.
+- **Integration tests** (`rake test:integration`) run the real google-cloud-firestore against the Firestore emulator. The real gem defines the same constants as the fake, so they run in a separate process.
+
+### What the emulator confirmed (google-cloud-firestore 3.3.0)
+
+- Operation and RPC spans nest exactly as the fake predicted, e.g. `DocumentReference.Set > Batch.Commit > Commit` and `DocumentReference.Get > BatchGetDocuments`.
+- Wrapping streaming RPCs in an `Enumerator` works with real gRPC streams. The RPC span still closes when `DocumentReference#get` stops iterating early via `.first`.
+- `Service#host` is `nil` unless the user sets it. In that case the span records the GAPIC client's default endpoint, `firestore.googleapis.com:443`.
+- `DocumentReference#set(data, merge: nil)` raises `ArgumentError` for `set(name: 'Alice')` without braces, with or without instrumentation, because Ruby 3 separates keyword arguments. The fake originally accepted that call and was fixed to match the real signature. Drift like this is only caught by the integration tests, which is why both layers exist.
+
+## Keeping up with upstream
 
 - Declare the minimum supported version in `compatible`.
-- Test the oldest and newest supported versions with Appraisal, and let Renovate bump the newest.
-- Run the suite against the latest release every night.
-- Add contract tests that use `traced_methods` to check the real gem: every wrapped method still exists with the same parameters, and no new alias of a wrapped method has appeared (detectable with `UnboundMethod#original_name`).
+- Run the suite against the latest release every night (the `schedule` trigger in `.github/workflows/ci.yml`).
+- Contract tests (`test/integration/patch_contract_test.rb`) compare `traced_methods` with the real gem: every wrapped method must still exist upstream, and no new alias of a wrapped method may appear (detected with `UnboundMethod#original_name`). Comparing parameter lists is not implemented yet.
+- Still to do: Appraisal for the oldest and newest supported versions, with Renovate bumping the newest.

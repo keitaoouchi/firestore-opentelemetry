@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # Nightly, to catch breakage from new google-cloud-firestore releases even when no PR is open.
+  schedule:
+    - cron: "0 0 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ["3.2", "3.3", "3.4"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+
+      - name: Unit tests (fake Firestore)
+        run: bundle exec rake test
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Start Firestore emulator
+        run: |
+          npx --yes firebase-tools@latest setup:emulators:firestore
+          nohup java -jar ~/.cache/firebase/emulators/cloud-firestore-emulator-*.jar \
+            --host=127.0.0.1 --port=8086 > emulator.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8086 && exit 0; sleep 1; done
+          cat emulator.log; exit 1
+
+      - name: Integration tests (real google-cloud-firestore on emulator)
+        run: bundle exec rake test:integration
+        env:
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8086

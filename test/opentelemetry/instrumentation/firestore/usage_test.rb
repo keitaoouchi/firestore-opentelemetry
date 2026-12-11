@@ -54,6 +54,13 @@ describe 'Using firestore-opentelemetry' do
       end
     end
 
+    it 'falls back to the default endpoint when no host is configured' do
+      db = Google::Cloud::Firestore::Client.new(Google::Cloud::Firestore::Service.new(host: nil))
+      db.doc('users/alice').get
+
+      _(span('DocumentReference.Get').attributes['gcp.firestore.settings.host']).must_equal 'firestore.googleapis.com:443'
+    end
+
     it 'records a failed RPC and re-raises the error' do
       db.service.fail_next = true
 
@@ -66,7 +73,7 @@ describe 'Using firestore-opentelemetry' do
   describe 'with_attributes: adding contextual attributes' do
     it 'applies the attributes to every Firestore span inside the block' do
       OpenTelemetry::Instrumentation::Firestore.with_attributes('app.tenant_id' => 't-42') do
-        db.doc('users/alice').set(name: 'Alice')
+        db.doc('users/alice').set({ name: 'Alice' })
       end
 
       _(spans.map(&:name)).must_equal ['Commit', 'Batch.Commit', 'DocumentReference.Set']

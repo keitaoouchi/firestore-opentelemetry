@@ -2,7 +2,7 @@
 
 OpenTelemetry instrumentation for [google-cloud-firestore](https://github.com/googleapis/google-cloud-ruby/tree/main/google-cloud-firestore).
 
-> Status: design spike. The tests currently run against a fake Firestore that mirrors the real call structure.
+> Status: early development. Verified against google-cloud-firestore 3.3.0 on the Firestore emulator.
 
 It emits two layers of spans, using the same span names and `gcp.firestore.*` attributes
 as the official Java and Node.js clients:
@@ -52,6 +52,21 @@ OpenTelemetry::Context.with_current(context) { ... }
 ```
 
 User-supplied attributes take precedence over generated ones.
+
+## Development
+
+```sh
+bundle exec rake test                 # unit tests against a fake Firestore (no emulator needed)
+
+# integration tests against the real gem and the Firestore emulator
+npx firebase-tools setup:emulators:firestore
+java -jar ~/.cache/firebase/emulators/cloud-firestore-emulator-*.jar --host=127.0.0.1 --port=8086 &
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8086 bundle exec rake test:integration
+```
+
+The integration suite includes a patch contract test: it checks that every method the
+instrumentation wraps still exists upstream, and that upstream has not added an alias
+that would bypass the instrumentation.
 
 ## Design
 
