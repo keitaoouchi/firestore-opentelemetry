@@ -25,6 +25,7 @@ use PHPUnit\Framework\TestCase as PHPUnitTestCase;
  */
 abstract class TestCase extends PHPUnitTestCase
 {
+    /** @var ArrayObject<int, ImmutableSpan> */
     protected ArrayObject $spans;
     protected TracerProvider $tracerProvider;
     protected FakeTransport $transport;
@@ -70,7 +71,7 @@ abstract class TestCase extends PHPUnitTestCase
 
     protected function span(string $name): ImmutableSpan
     {
-        $found = array_values(array_filter($this->spans(), static fn (ImmutableSpan $s) => $s->getName() === $name));
+        $found = array_values(array_filter($this->spans(), static fn(ImmutableSpan $s) => $s->getName() === $name));
         self::assertCount(1, $found, "expected exactly one $name span; got: " . implode(', ', $this->names()));
 
         return $found[0];
@@ -79,7 +80,7 @@ abstract class TestCase extends PHPUnitTestCase
     /** @return list<string> */
     protected function names(): array
     {
-        return array_map(static fn (ImmutableSpan $s) => $s->getName(), $this->spans());
+        return array_map(static fn(ImmutableSpan $s) => $s->getName(), $this->spans());
     }
 
     /**
@@ -92,8 +93,8 @@ abstract class TestCase extends PHPUnitTestCase
     protected function tree(): string
     {
         $spans = $this->spans();
-        usort($spans, static fn (ImmutableSpan $a, ImmutableSpan $b) => $a->getStartEpochNanos() <=> $b->getStartEpochNanos());
-        $ids = array_map(static fn (ImmutableSpan $s) => $s->getSpanId(), $spans);
+        usort($spans, static fn(ImmutableSpan $a, ImmutableSpan $b) => $a->getStartEpochNanos() <=> $b->getStartEpochNanos());
+        $ids = array_map(static fn(ImmutableSpan $s) => $s->getSpanId(), $spans);
         $children = [];
         foreach ($spans as $span) {
             $parent = in_array($span->getParentSpanId(), $ids, true) ? $span->getParentSpanId() : '';

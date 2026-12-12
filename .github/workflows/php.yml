@@ -19,6 +19,26 @@ defaults:
     working-directory: php
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: opentelemetry
+          coverage: none
+
+      - name: Install
+        run: composer update --no-interaction --ignore-platform-req=ext-grpc
+
+      - name: PHP CS Fixer
+        run: vendor/bin/php-cs-fixer check --diff
+
+      - name: PHPStan
+        run: vendor/bin/phpstan analyse --no-progress
+
   unit:
     runs-on: ubuntu-latest
     strategy:
@@ -47,10 +67,6 @@ jobs:
 
       - name: Unit and contract tests (fake transport)
         run: vendor/bin/phpunit --testsuite unit
-
-      - name: Static analysis
-        if: matrix.dependencies == 'highest'
-        run: vendor/bin/phpstan analyse --no-progress
 
   integration:
     runs-on: ubuntu-latest

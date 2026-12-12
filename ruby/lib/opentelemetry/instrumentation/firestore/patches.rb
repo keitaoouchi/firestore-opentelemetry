@@ -5,6 +5,7 @@ module OpenTelemetry
     module Firestore
       # Everything this gem instruments, in one place: method names and the span names they produce.
       module Patches
+        # Prepended to Google::Cloud::Firestore::DocumentReference.
         module DocumentReference
           extend Patch
 
@@ -16,6 +17,7 @@ module OpenTelemetry
           traces :cols, :collections, :list_collections, as: 'DocumentReference.ListCollections', path: true
         end
 
+        # Prepended to Google::Cloud::Firestore::CollectionReference.
         module CollectionReference
           extend Patch
 
@@ -23,6 +25,7 @@ module OpenTelemetry
           traces :list_documents, as: 'CollectionReference.ListDocuments'
         end
 
+        # Prepended to Google::Cloud::Firestore::Query, and so also to CollectionReference and CollectionGroup.
         module Query
           extend Patch
 
@@ -36,18 +39,21 @@ module OpenTelemetry
           traces :partitions, as: 'PartitionQuery'
         end
 
+        # Prepended to Google::Cloud::Firestore::AggregateQuery (count, sum, avg).
         module AggregateQuery
           extend Patch
 
           traces :get, as: 'AggregationQuery.Get', lazy: true
         end
 
+        # Prepended to Google::Cloud::Firestore::Batch, the WriteBatch of other clients.
         module Batch
           extend Patch
 
           traces :commit, as: 'Batch.Commit'
         end
 
+        # Prepended to Google::Cloud::Firestore::Client: the entry points of transactions.
         module Client
           extend Patch
 
@@ -55,6 +61,7 @@ module OpenTelemetry
           traces :read_only_transaction, as: 'Transaction.Run', attributes: { 'gcp.firestore.transaction_type' => 'READ_ONLY' }
         end
 
+        # Prepended to Google::Cloud::Firestore::Transaction: reads and writes inside a transaction.
         module Transaction
           extend Patch
 
@@ -79,6 +86,7 @@ module OpenTelemetry
           traces :rollback,      as: 'Transaction.Rollback'
         end
 
+        # Prepended to Google::Cloud::Firestore::Service, the layer that issues one gRPC call per method.
         module Service
           extend Patch
 

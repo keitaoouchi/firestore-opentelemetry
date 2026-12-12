@@ -27,6 +27,7 @@ final class TracedServerStream extends ServerStream
     public function readAll()
     {
         $error = null;
+
         try {
             foreach ($this->inner->readAll() as $key => $response) {
                 $this->tracker->response();

@@ -18,13 +18,9 @@ final class FakeStreamingCall implements ServerStreamingCallInterface
     /**
      * @param list<Message>|ApiException $responses
      */
-    public function __construct(private readonly array|ApiException $responses)
-    {
-    }
+    public function __construct(private readonly array|ApiException $responses) {}
 
-    public function start($data, array $metadata = [], array $options = [])
-    {
-    }
+    public function start($data, array $metadata = [], array $options = []) {}
 
     public function responses()
     {
@@ -56,11 +52,7 @@ final class FakeStreamingCall implements ServerStreamingCallInterface
         return 'fake';
     }
 
-    public function cancel()
-    {
-    }
+    public function cancel() {}
 
-    public function setCallCredentials($call_credentials)
-    {
-    }
+    public function setCallCredentials($call_credentials) {}
 }

@@ -31,6 +31,7 @@ final class BulkWriterTest extends TestCase
         $tracer = $this->tracerProvider->getTracer('test');
         $job = $tracer->spanBuilder('import')->startSpan();
         $scope = $job->activate();
+
         try {
             $writer = $db->bulkWriter();
             $writer->set($db->document('cities/a'), ['n' => 1]);

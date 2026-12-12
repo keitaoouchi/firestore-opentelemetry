@@ -92,7 +92,7 @@ final class DocumentOperationsTest extends TestCase
 
     public function test_a_failed_rpc_marks_every_span_on_its_way_up(): void
     {
-        $this->transport->on('Commit', static fn () => FakeTransport::error(Code::NOT_FOUND, 'no such document'));
+        $this->transport->on('Commit', static fn() => FakeTransport::error(Code::NOT_FOUND, 'no such document'));
 
         try {
             $this->client()->document('cities/tokyo')->update([['path' => 'n', 'value' => 2]]);

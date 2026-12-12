@@ -22,7 +22,7 @@ final class OptionsTest extends TestCase
         $events = $this->span('Query.Get')->getEvents();
         self::assertSame(
             ['Firestore.RunQuery: Start', 'Firestore.RunQuery: First response received', 'Firestore.RunQuery: Completed'],
-            array_map(static fn (EventInterface $e) => $e->getName(), $events),
+            array_map(static fn(EventInterface $e) => $e->getName(), $events),
         );
         self::assertSame(2, $events[2]->getAttributes()->get('gcp.firestore.response_count'));
     }
@@ -36,7 +36,7 @@ final class OptionsTest extends TestCase
         self::assertSame(['Batch.Commit', 'DocumentReference.Set'], $this->names());
         self::assertSame(
             ['Firestore.Commit: Start', 'Firestore.Commit: Completed'],
-            array_map(static fn (EventInterface $e) => $e->getName(), $this->span('Batch.Commit')->getEvents()),
+            array_map(static fn(EventInterface $e) => $e->getName(), $this->span('Batch.Commit')->getEvents()),
         );
     }
 

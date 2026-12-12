@@ -16,8 +16,9 @@ final class FirestoreAttributesTest extends TestCase
 
         $result = FirestoreAttributes::getCurrent()
             ->withAttribute('app.tenant_id', 't-1')
-            ->run(static fn () => $db->document('cities/tokyo')->set(['n' => 1]));
+            ->run(static fn() => $db->document('cities/tokyo')->set(['n' => 1]));
 
+        // @phpstan-ignore staticMethod.alreadyNarrowedType (checks at runtime that run() returns the callback's value)
         self::assertIsArray($result);
         foreach ($this->spans() as $span) {
             self::assertSame('t-1', $span->getAttributes()->get('app.tenant_id'), $span->getName());
@@ -28,6 +29,7 @@ final class FirestoreAttributesTest extends TestCase
     public function test_activate_and_detach(): void
     {
         $scope = FirestoreAttributes::getCurrent()->withAttribute('app.job', 'nightly')->activate();
+
         try {
             $this->client()->collection('cities')->documents();
         } finally {
@@ -42,7 +44,7 @@ final class FirestoreAttributesTest extends TestCase
     {
         FirestoreAttributes::getCurrent()
             ->withAttribute('db.collection.name', 'overridden')
-            ->run(fn () => $this->client()->collection('cities')->documents());
+            ->run(fn() => $this->client()->collection('cities')->documents());
 
         self::assertSame('overridden', $this->span('Query.Get')->getAttributes()->get('db.collection.name'));
     }

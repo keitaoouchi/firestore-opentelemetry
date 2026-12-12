@@ -109,6 +109,7 @@ final class ContractTest extends TestCase
 
     public function test_the_generated_client_takes_middleware(): void
     {
+        // @phpstan-ignore function.alreadyNarrowedType (true for the installed gax; the test guards future releases)
         self::assertTrue(method_exists(GapicClient::class, 'prependMiddleware'));
     }
 }

@@ -48,7 +48,7 @@ final class TransactionTest extends TestCase
     public function test_a_transaction_without_writes_rolls_back(): void
     {
         $db = $this->client();
-        $db->runTransaction(static fn (Transaction $t) => $t->snapshot($db->document('cities/tokyo')), ['maxRetries' => 2]);
+        $db->runTransaction(static fn(Transaction $t) => $t->snapshot($db->document('cities/tokyo')), ['maxRetries' => 2]);
 
         self::assertSame(<<<TREE
             Transaction.Run
@@ -71,11 +71,11 @@ final class TransactionTest extends TestCase
                     ->setWriteResults([new \Google\Cloud\Firestore\V1\WriteResult()]);
         });
         $db = $this->client();
-        $db->runTransaction(static fn (Transaction $t) => $t->set($db->document('cities/kyoto'), ['n' => 3]));
+        $db->runTransaction(static fn(Transaction $t) => $t->set($db->document('cities/kyoto'), ['n' => 3]));
 
         $run = $this->span('Transaction.Run');
-        self::assertSame(['Initiate transaction retry'], array_map(static fn ($e) => $e->getName(), $run->getEvents()));
-        self::assertCount(2, array_filter($this->names(), static fn ($n) => $n === 'Transaction.Commit'));
+        self::assertSame(['Initiate transaction retry'], array_map(static fn($e) => $e->getName(), $run->getEvents()));
+        self::assertCount(2, array_filter($this->names(), static fn($n) => $n === 'Transaction.Commit'));
         self::assertSame(\OpenTelemetry\API\Trace\StatusCode::STATUS_UNSET, $run->getStatus()->getCode());
     }
 }

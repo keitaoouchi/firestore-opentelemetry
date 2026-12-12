@@ -69,6 +69,7 @@ final class FakeTransport implements TransportInterface
         return ApiException::createFromStdClass($status);
     }
 
+    /** @param array<string, int> $fields */
     public static function document(string $path, array $fields = []): Document
     {
         $values = [];
@@ -109,9 +110,7 @@ final class FakeTransport implements TransportInterface
         throw new \LogicException('not used');
     }
 
-    public function close()
-    {
-    }
+    public function close() {}
 
     /** @return Message|list<Message>|ApiException */
     private function respond(Call $call): Message|array|ApiException
@@ -119,14 +118,25 @@ final class FakeTransport implements TransportInterface
         $rpc = substr($call->getMethod(), strrpos($call->getMethod(), '/') + 1);
         $this->calls[] = $rpc;
         $request = $call->getMessage();
-        $handler = $this->handlers[$rpc] ?? Closure::fromCallable([$this, 'default' . $rpc]);
+        $handler = $this->handlers[$rpc] ?? match ($rpc) {
+            'BatchGetDocuments' => $this->defaultBatchGetDocuments(...),
+            'BatchWrite' => $this->defaultBatchWrite(...),
+            'BeginTransaction' => $this->defaultBeginTransaction(...),
+            'Commit' => $this->defaultCommit(...),
+            'ListCollectionIds' => $this->defaultListCollectionIds(...),
+            'ListDocuments' => $this->defaultListDocuments(...),
+            'Rollback' => $this->defaultRollback(...),
+            'RunAggregationQuery' => $this->defaultRunAggregationQuery(...),
+            'RunQuery' => $this->defaultRunQuery(...),
+            default => throw new \LogicException("no fake response for $rpc"),
+        };
 
         return $handler($request);
     }
 
     private function defaultCommit(CommitRequest $request): CommitResponse
     {
-        $results = array_map(static fn () => (new WriteResult())->setUpdateTime(new Timestamp()), iterator_to_array($request->getWrites()));
+        $results = array_map(static fn() => (new WriteResult())->setUpdateTime(new Timestamp()), iterator_to_array($request->getWrites()));
 
         return (new CommitResponse())->setWriteResults($results)->setCommitTime(new Timestamp());
     }
@@ -136,8 +146,8 @@ final class FakeTransport implements TransportInterface
         $writes = iterator_to_array($request->getWrites());
 
         return (new BatchWriteResponse())
-            ->setWriteResults(array_map(static fn () => (new WriteResult())->setUpdateTime(new Timestamp()), $writes))
-            ->setStatus(array_map(static fn () => (new Status())->setCode(Code::OK), $writes));
+            ->setWriteResults(array_map(static fn() => (new WriteResult())->setUpdateTime(new Timestamp()), $writes))
+            ->setStatus(array_map(static fn() => (new Status())->setCode(Code::OK), $writes));
     }
 
     private function defaultBeginTransaction(): BeginTransactionResponse
@@ -154,7 +164,7 @@ final class FakeTransport implements TransportInterface
     private function defaultBatchGetDocuments(BatchGetDocumentsRequest $request): array
     {
         return array_map(
-            static fn (string $name) => (new BatchGetDocumentsResponse())
+            static fn(string $name) => (new BatchGetDocumentsResponse())
                 ->setFound(self::document(substr($name, strlen(self::DATABASE . '/documents/')), ['n' => 1]))
                 ->setReadTime(new Timestamp()),
             iterator_to_array($request->getDocuments()),

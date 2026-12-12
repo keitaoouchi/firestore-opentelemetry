@@ -107,6 +107,7 @@ for how the `db.*` values were chosen.
 
 ```sh
 bundle exec rake test        # unit tests against a fake Firestore (no emulator needed)
+bundle exec rubocop          # lint; `bundle exec rake` runs the unit tests and RuboCop
 
 # integration tests against the real gem and the Firestore emulator
 npx firebase-tools setup:emulators:firestore

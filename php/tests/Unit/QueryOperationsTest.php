@@ -46,7 +46,7 @@ final class QueryOperationsTest extends TestCase
 
     public function test_a_failed_stream_marks_the_rpc_and_the_query(): void
     {
-        $this->transport->on('RunQuery', static fn () => FakeTransport::error(Code::PERMISSION_DENIED, 'denied'));
+        $this->transport->on('RunQuery', static fn() => FakeTransport::error(Code::PERMISSION_DENIED, 'denied'));
 
         try {
             $this->client()->collection('cities')->documents(['maxRetries' => 0]);

@@ -1,0 +1,58 @@
+# Mirrors the root .rubocop.yml of opentelemetry-ruby-contrib, trimmed to the
+# cops that apply to a single gem, so the code reads like the rest of contrib.
+plugins:
+  - rubocop-minitest
+  - rubocop-performance
+  - rubocop-rake
+
+AllCops:
+  TargetRubyVersion: 3.3
+  NewCops: enable
+  Exclude:
+    - "gemfiles/**/*"
+    - "vendor/**/*"
+
+# Same relaxations as contrib: instrumentation code is long, flat and
+# dispatch-heavy by nature, so the metrics cops mostly produce noise.
+Metrics/AbcSize:
+  Enabled: false
+Metrics/BlockLength:
+  Enabled: false
+Metrics/ClassLength:
+  Enabled: false
+Metrics/CyclomaticComplexity:
+  Enabled: false
+Metrics/MethodLength:
+  Enabled: false
+Metrics/ModuleLength:
+  Enabled: false
+Metrics/PerceivedComplexity:
+  Enabled: false
+Layout/LineLength:
+  Max: 250
+Layout/EndOfLine:
+  EnforcedStyle: lf
+Lint/UnusedMethodArgument:
+  Enabled: false
+Lint/ConstantDefinitionInBlock:
+  Exclude:
+    - "test/**/*"
+Lint/EmptyBlock:
+  Exclude:
+    - "test/**/*"
+Naming/FileName:
+  Exclude:
+    - "lib/firestore-opentelemetry.rb"
+Style/Documentation:
+  Exclude:
+    - "test/**/*"
+Style/ModuleFunction:
+  Enabled: false
+Style/OneClassPerFile:
+  Enabled: false
+Minitest/EmptyLineBeforeAssertionMethods:
+  Enabled: false
+# Keyword arguments name themselves at every call site, so only positional
+# ones make a signature hard to read. The Patch DSL is keyword-heavy by design.
+Metrics/ParameterLists:
+  CountKeywordArgs: false

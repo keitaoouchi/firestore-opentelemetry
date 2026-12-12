@@ -167,6 +167,8 @@ only while a page is fetched, so code that runs between reads does not become it
 ```sh
 composer update
 vendor/bin/phpunit --testsuite unit            # the real library on a fake transport; no grpc needed
+vendor/bin/php-cs-fixer check --diff           # coding style (`fix` to apply)
+vendor/bin/phpstan analyse                     # static analysis
 
 # integration tests against the Firestore emulator, over gRPC
 npx firebase-tools setup:emulators:firestore

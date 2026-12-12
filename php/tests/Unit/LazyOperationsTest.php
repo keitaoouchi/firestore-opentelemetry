@@ -15,6 +15,7 @@ final class LazyOperationsTest extends TestCase
     public function test_list_documents_traces_the_iteration(): void
     {
         $documents = $this->client()->collection('cities')->listDocuments();
+        // @phpstan-ignore staticMethod.alreadyNarrowedType (checks at runtime that the hook keeps the declared return type)
         self::assertInstanceOf(ItemIterator::class, $documents);
         self::assertSame([], $this->names(), 'nothing runs until the results are read');
 
@@ -36,6 +37,7 @@ final class LazyOperationsTest extends TestCase
         $tracer = $this->tracerProvider->getTracer('test');
         $outer = $tracer->spanBuilder('reader')->startSpan();
         $scope = $outer->activate();
+
         try {
             iterator_to_array($documents);
         } finally {
@@ -62,7 +64,7 @@ final class LazyOperationsTest extends TestCase
 
     public function test_list_collections(): void
     {
-        $ids = array_map(static fn ($c) => $c->id(), iterator_to_array($this->client()->document('users/alice')->collections()));
+        $ids = array_map(static fn($c) => $c->id(), iterator_to_array($this->client()->document('users/alice')->collections()));
 
         self::assertSame(['notes', 'tags'], $ids);
         self::assertSame(<<<TREE
@@ -84,7 +86,7 @@ final class LazyOperationsTest extends TestCase
 
     public function test_a_failed_page_marks_the_span(): void
     {
-        $this->transport->on('ListDocuments', static fn () => FakeTransport::error(Code::PERMISSION_DENIED, 'denied'));
+        $this->transport->on('ListDocuments', static fn() => FakeTransport::error(Code::PERMISSION_DENIED, 'denied'));
 
         try {
             iterator_to_array($this->client()->collection('cities')->listDocuments());

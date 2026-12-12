@@ -31,9 +31,7 @@ final class FirestoreAttributes implements ImplicitContextKeyedInterface
     /**
      * @param array<non-empty-string, bool|int|float|string|array<mixed>|null> $attributes
      */
-    private function __construct(private readonly array $attributes)
-    {
-    }
+    private function __construct(private readonly array $attributes) {}
 
     public static function getEmpty(): self
     {
@@ -111,6 +109,7 @@ final class FirestoreAttributes implements ImplicitContextKeyedInterface
     public function run(Closure $closure): mixed
     {
         $scope = $this->activate();
+
         try {
             return $closure();
         } finally {

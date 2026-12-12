@@ -39,8 +39,7 @@ final class Recorder
     public function __construct(
         public readonly TracerInterface $tracer,
         public readonly FirestoreConfiguration $config,
-    ) {
-    }
+    ) {}
 
     public function rpcsAsEvents(): bool
     {
