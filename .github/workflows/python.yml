@@ -51,15 +51,21 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Start Firestore emulator
+      # Two emulators: a Standard edition database for most tests, and an
+      # Enterprise edition one for pipelines, which only Enterprise serves.
+      - name: Start Firestore emulators
         run: |
           npx --yes firebase-tools@latest setup:emulators:firestore
-          nohup java -jar ~/.cache/firebase/emulators/cloud-firestore-emulator-*.jar \
-            --host=127.0.0.1 --port=8086 > emulator.log 2>&1 &
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8086 && exit 0; sleep 1; done
-          cat emulator.log; exit 1
+          jar=$(ls ~/.cache/firebase/emulators/cloud-firestore-emulator-*.jar)
+          nohup java -jar "$jar" --host=127.0.0.1 --port=8086 > emulator.log 2>&1 &
+          nohup java -jar "$jar" --host=127.0.0.1 --port=8087 --database-edition=enterprise > enterprise.log 2>&1 &
+          for port in 8086 8087; do
+            for i in $(seq 1 30); do curl -sf http://127.0.0.1:$port && break; sleep 1; done
+            curl -sf http://127.0.0.1:$port || { cat emulator.log enterprise.log; exit 1; }
+          done
 
-      - name: Integration tests (Firestore emulator, sync and async)
+      - name: Integration tests (Firestore emulators, sync and async)
         run: pytest tests/integration
         env:
           FIRESTORE_EMULATOR_HOST: 127.0.0.1:8086
+          FIRESTORE_ENTERPRISE_EMULATOR_HOST: 127.0.0.1:8087

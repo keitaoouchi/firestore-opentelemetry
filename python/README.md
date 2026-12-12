@@ -71,11 +71,20 @@ User-supplied attributes take precedence over generated ones.
 | `CollectionReference.Add` / `.ListDocuments` | internal | `CollectionReference.add`, `.list_documents` |
 | `Query.Get` | internal | `Query.get` and `.stream` (and the same on collections), when iterated |
 | `AggregationQuery.Get` | internal | `AggregationQuery.get` and `.stream`, when iterated |
+| `VectorQuery.Get` | internal | `VectorQuery.get` and `.stream` (from `find_nearest`), when iterated |
+| `PartitionQuery` | internal | `CollectionGroup.get_partitions`, when iterated |
+| `Pipeline.Execute` | internal | `Pipeline.execute` and `.stream` (from `client.pipeline()`), when iterated; google-cloud-firestore 2.23.0 and later |
 | `Batch.Commit` | internal | `WriteBatch.commit` |
 | `Transaction.Run` | internal | a function decorated with `@firestore.transactional` / `@firestore.async_transactional` |
-| `Transaction.Get.Document` / `.Query` / `.Documents` / `.AggregationQuery` | internal | `Transaction.get`, `.get_all`, and reads given `transaction=` (`DocumentReference.get`, `Query.get` / `.stream`, `AggregationQuery.get` / `.stream`, `Client.get_all`), when iterated |
+| `Transaction.Get.Document` / `.Query` / `.Documents` / `.AggregationQuery` | internal | `Transaction.get`, `.get_all`, and reads given `transaction=` (`DocumentReference.get`, `Query.get` / `.stream`, `AggregationQuery.get` / `.stream`, `VectorQuery.get` / `.stream`, `Client.get_all`), when iterated |
 | `BulkWriter.Commit` | internal | each batch a `BulkWriter` sends, on its worker thread |
-| `BatchGetDocuments`, `RunQuery`, `RunAggregationQuery`, `ListDocuments`, `ListCollectionIds`, `PartitionQuery`, `BeginTransaction`, `Commit`, `Rollback`, `BatchWrite` | client | every call of the generated `FirestoreClient` / `FirestoreAsyncClient` |
+| `BatchGetDocuments`, `RunQuery`, `RunAggregationQuery`, `ListDocuments`, `ListCollectionIds`, `PartitionQuery`, `ExecutePipeline`, `BeginTransaction`, `Commit`, `Rollback`, `BatchWrite` | client | every call of the generated `FirestoreClient` / `FirestoreAsyncClient` |
+
+Span names follow the Java and Node.js clients, so one dashboard covers all three. Where
+neither client names an operation, the name follows the same `Class.Method` pattern:
+vector queries get `VectorQuery.Get`. `PartitionQuery` is the name both clients use for the
+operation, so with RPC spans on, an internal `PartitionQuery` span holds a client span of the
+same name.
 
 Each retry of a transaction adds an `Initiate transaction retry` event to `Transaction.Run`.
 
@@ -118,7 +127,7 @@ the generator later would restore a context whose span has already ended.
 
 ## Not yet
 
-- Vector queries, pipeline queries, partition queries, and `recursive_delete` get RPC spans only.
+- `recursive_delete` gets RPC spans only.
 
 ## Development
 
@@ -129,7 +138,9 @@ python -m venv .venv && .venv/bin/pip install -e . --group test
 # integration tests against the Firestore emulator
 npx firebase-tools setup:emulators:firestore
 java -jar ~/.cache/firebase/emulators/cloud-firestore-emulator-*.jar --host=127.0.0.1 --port=8086 &
-FIRESTORE_EMULATOR_HOST=127.0.0.1:8086 .venv/bin/pytest tests/integration
+# pipelines need an Enterprise edition database; without this emulator their tests are skipped
+java -jar ~/.cache/firebase/emulators/cloud-firestore-emulator-*.jar --host=127.0.0.1 --port=8087 --database-edition=enterprise &
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8086 FIRESTORE_ENTERPRISE_EMULATOR_HOST=127.0.0.1:8087 .venv/bin/pytest tests/integration
 ```
 
 The unit tests run the real google-cloud-firestore code down to the generated client and replace
