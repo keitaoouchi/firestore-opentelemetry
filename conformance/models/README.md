@@ -38,8 +38,10 @@ are free. A trace is accepted when some behaviour consumes all of it.
 
 ## Running
 
-Both scripts need Java and `tla2tools.jar` (CI uses
-[v1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0)); set `TLA2TOOLS_JAR` to its path.
+Both scripts need Java and `tla2tools.jar` 1.8 (the trace checks use `POSTCONDITION`, which 1.7.4
+lacks); set `TLA2TOOLS_JAR` to its path. Upstream's
+[v1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) is a rolling pre-release, so CI
+pins one build by its digest: see `.github/actions/tla2tools/action.yml`.
 
 ```sh
 python conformance/models/check_models.py                 # every configuration, then every mutant
