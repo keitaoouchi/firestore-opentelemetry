@@ -53,6 +53,12 @@ module Google
           ["#{parent}/sub"]
         end
 
+        # Two pages of one cursor each, like the real paged response.
+        def partition_query(parent, _query, _partition_count, token: nil, max: nil, read_time: nil)
+          raise_if_requested
+          Struct.new(:partitions, :next_page_token).new(["#{parent}/cursor-#{token || 0}"], token ? '' : '1')
+        end
+
         def begin_transaction(_options)
           raise_if_requested
           'tx-1'
@@ -90,6 +96,7 @@ module Google
 
         def doc(path) = DocumentReference.new(path, self)
         def col(path) = CollectionReference.new(path, self)
+        def col_group(id) = CollectionGroup.new(id, self)
 
         def get_all(*paths)
           return enum_for(:get_all, *paths) unless block_given?
@@ -181,6 +188,20 @@ module Google
 
         # The real Query keeps a StructuredQuery protobuf in #query.
         def query = Struct.new(:from).new([Struct.new(:collection_id).new(path.split('/').last)])
+      end
+
+      class CollectionGroup < Query
+        def partitions(partition_count, read_time: nil)
+          token = nil
+          cursors = []
+          loop do
+            page = client.service.partition_query(path, query, partition_count - 1, token: token)
+            cursors.concat(page.partitions)
+            token = page.next_page_token
+            break if token.empty?
+          end
+          cursors << nil
+        end
       end
 
       class CollectionReference < Query

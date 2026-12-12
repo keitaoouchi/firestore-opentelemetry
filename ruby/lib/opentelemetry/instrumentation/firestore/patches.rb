@@ -29,6 +29,13 @@ module OpenTelemetry
           traces :get, :run, as: 'Query.Get', lazy: true, counts: 'gcp.firestore.doc_count'
         end
 
+        # Partitions are fetched eagerly, page by page, through PartitionQuery RPCs.
+        module CollectionGroup
+          extend Patch
+
+          traces :partitions, as: 'PartitionQuery'
+        end
+
         module AggregateQuery
           extend Patch
 
@@ -125,7 +132,7 @@ module OpenTelemetry
         end
 
         # Patches written with the Patch DSL, keyed by the class they are prepended to.
-        DECLARATIVE = %i[DocumentReference CollectionReference Query AggregateQuery Batch Client Transaction Service].freeze
+        DECLARATIVE = %i[DocumentReference CollectionReference Query CollectionGroup AggregateQuery Batch Client Transaction Service].freeze
 
         def self.apply
           firestore = ::Google::Cloud::Firestore

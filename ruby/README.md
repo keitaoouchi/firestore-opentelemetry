@@ -68,12 +68,17 @@ User-supplied attributes take precedence over generated ones.
 | `CollectionReference.Add` / `.ListDocuments` | internal | `CollectionReference#add`, `#list_documents` |
 | `Query.Get` | internal | `Query#get` (`#run`), when the results are iterated |
 | `AggregationQuery.Get` | internal | `AggregateQuery#get`, when the results are iterated |
+| `PartitionQuery` | internal | `CollectionGroup#partitions` |
 | `Batch.Commit` | internal | `Batch#commit` |
 | `Transaction.Run` | internal | `Client#transaction`, `Client#read_only_transaction` |
 | `Transaction.Get.Document` / `.Query` / `.Documents` / `.AggregationQuery` | internal | `Transaction#get` (`#run`), `#get_all` (and aliases), `#get_aggregate` |
 | `Transaction.Commit` / `.Rollback` | internal | `Transaction#commit`, `#rollback` |
 | `BulkWriter.Commit` | internal | each batch a `BulkWriter` sends, on its worker thread |
 | `BatchGetDocuments`, `RunQuery`, `RunAggregationQuery`, `ListDocuments`, `ListCollectionIds`, `PartitionQuery`, `BeginTransaction`, `Commit`, `Rollback`, `BatchWrite` | client | every RPC |
+
+Which operations get a span, and why, is decided for all languages at once; see
+[Supported operations](../README.md#supported-operations). With RPC spans on, the internal
+`PartitionQuery` span holds one client span of the same name per page of partitions.
 
 Each retry inside `Client#transaction` adds an `Initiate transaction retry` event to `Transaction.Run`.
 
