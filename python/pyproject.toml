@@ -66,7 +66,7 @@ include = ["/src", "/tests"]
 [tool.hatch.build.targets.wheel]
 packages = ["src/opentelemetry"]
 
-# Mutation testing: see .github/workflows/mutation.yml and mutation-baseline.json.
+# Mutation testing: the "mutation" job in .github/workflows/python.yml, and mutation-baseline.json.
 [tool.mutmut]
 source_paths = ["src/opentelemetry/instrumentation/firestore/"]
 pytest_add_cli_args_test_selection = ["tests/", "--ignore=tests/integration"]
