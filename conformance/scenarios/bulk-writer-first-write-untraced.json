@@ -1,0 +1,21 @@
+{
+  "description": "The first write has no current span, so the batch is a root span that links the others (I8).",
+  "steps": [
+    {
+      "do": "bulk",
+      "writes": [
+        {
+          "path": "cities/a"
+        },
+        {
+          "path": "cities/b",
+          "app_span": "first"
+        },
+        {
+          "path": "cities/c",
+          "app_span": "second"
+        }
+      ]
+    }
+  ]
+}

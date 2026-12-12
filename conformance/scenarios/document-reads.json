@@ -1,0 +1,12 @@
+{
+  "description": "Eager reads, with and without a current span.",
+  "seed": ["cities/tokyo", "cities/osaka"],
+  "steps": [
+    {"do": "doc.get", "path": "cities/tokyo"},
+    {"do": "app_span", "name": "request", "steps": [
+      {"do": "doc.get", "path": "cities/missing"},
+      {"do": "query.get", "path": "cities"},
+      {"do": "aggregate.get", "path": "cities"}
+    ]}
+  ]
+}

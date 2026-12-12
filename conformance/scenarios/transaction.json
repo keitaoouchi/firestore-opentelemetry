@@ -1,0 +1,16 @@
+{
+  "description": "A read-write transaction, and one whose body raises.",
+  "seed": ["cities/tokyo"],
+  "steps": [
+    {"do": "app_span", "name": "request", "steps": [
+      {"do": "transaction", "steps": [
+        {"do": "tx.get", "path": "cities/tokyo"},
+        {"do": "tx.set", "path": "cities/osaka"}
+      ]},
+      {"do": "transaction", "steps": [
+        {"do": "tx.get", "path": "cities/tokyo"},
+        {"do": "tx.fail"}
+      ]}
+    ]}
+  ]
+}

@@ -37,7 +37,7 @@ module OpenTelemetry
           span_attributes['db.operation.name'] = name
           collection = collection_name(receiver)
           span_attributes['db.collection.name'] = collection if collection
-          tracer.in_span(name, attributes: span_attributes, kind: :internal) do |span|
+          in_span(name, attributes: span_attributes, kind: :internal) do |span|
             Context.with_value(CURRENT_OPERATION, Operation.new(receiver, {})) { yield span }
           end
         end
@@ -57,7 +57,7 @@ module OpenTelemetry
                             .uniq(&:span_id)
                             .map { |sc| OpenTelemetry::Trace::Link.new(sc) }
             attributes = base_attributes(service, 'db.operation.name' => name)
-            tracer.in_span(name, attributes: attributes, links: links, kind: :internal, &block)
+            in_span(name, attributes: attributes, links: links, kind: :internal, &block)
           end
         end
 
@@ -73,12 +73,16 @@ module OpenTelemetry
         def rpc_as_span(name, service:, streaming:, &call)
           attributes = base_attributes(service)
           attributes['db.operation.name'] = name
-          return tracer.in_span(name, attributes: attributes, kind: :client, &call) unless streaming
+          return in_span(name, attributes: attributes, kind: :client, &call) unless streaming
 
-          # A streaming RPC's span lasts until the caller drains the stream or stops iterating early.
+          # A streaming RPC's span lasts until the caller drains the stream or
+          # stops iterating early. Each response is handed over in the caller's
+          # context, so the code that consumes it (a block given to Query#get,
+          # say) does not run inside the RPC span.
           Enumerator.new do |yielder|
-            tracer.in_span(name, attributes: attributes, kind: :client) do
-              yield.each { |response| yielder << response }
+            caller_context = Context.current
+            in_span(name, attributes: attributes, kind: :client) do
+              yield.each { |response| Context.with_current(caller_context) { yielder << response } }
             end
           end
         end
@@ -128,6 +132,17 @@ module OpenTelemetry
           return receiver.service if receiver.respond_to?(:service)
 
           receiver.client.service
+        end
+
+        # Tracer#in_span records the exception and sets the status; error.type
+        # is added here, with the full class name as in exception.type.
+        def in_span(name, **options)
+          tracer.in_span(name, **options) do |span, context|
+            LazyRead.track(span) { yield span, context }
+          rescue Exception => e # rubocop:disable Lint/RescueException -- re-raised; in_span itself rescues Exception
+            span.set_attribute('error.type', e.class.name)
+            raise
+          end
         end
 
         def tracer = Instrumentation.instance.tracer

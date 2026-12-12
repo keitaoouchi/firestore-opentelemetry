@@ -1,0 +1,34 @@
+{
+  "description": "Each kind of document write, inside a request span.",
+  "seed": [
+    "cities/tokyo"
+  ],
+  "steps": [
+    {
+      "do": "app_span",
+      "name": "request",
+      "steps": [
+        {
+          "do": "doc.create",
+          "path": "cities/osaka"
+        },
+        {
+          "do": "doc.set",
+          "path": "cities/kyoto"
+        },
+        {
+          "do": "doc.update",
+          "path": "cities/tokyo"
+        },
+        {
+          "do": "doc.delete",
+          "path": "cities/kyoto"
+        },
+        {
+          "do": "col.add",
+          "path": "cities"
+        }
+      ]
+    }
+  ]
+}

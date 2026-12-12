@@ -1,0 +1,85 @@
+name: Conformance
+
+on:
+  push:
+    branches: [main]
+    paths: ["conformance/**", "python/**", "ruby/**", "php/**", ".github/workflows/conformance.yml"]
+  pull_request:
+    paths: ["conformance/**", "python/**", "ruby/**", "php/**", ".github/workflows/conformance.yml"]
+  workflow_dispatch:
+  # Nightly, with many more random scenarios than a pull request runs.
+  schedule:
+    - cron: "0 1 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  checker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # The checker must catch a deliberately broken observation for every invariant.
+      - name: Checker self-tests
+        working-directory: conformance
+        run: python -m unittest test_check.py
+
+  scenarios:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [python, ruby, php]
+    name: scenarios (${{ matrix.lang }})
+    steps:
+      - uses: actions/checkout@v4
+
+      # The checker itself runs on Python, whichever language is under test.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the Python package
+        if: matrix.lang == 'python'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e python --group python/pyproject.toml:test
+
+      - uses: ruby/setup-ruby@v1
+        if: matrix.lang == 'ruby'
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+          working-directory: ruby
+
+      - uses: shivammathur/setup-php@v2
+        if: matrix.lang == 'php'
+        with:
+          php-version: "8.4"
+          extensions: opentelemetry
+          coverage: none
+
+      - name: Install the PHP package
+        if: matrix.lang == 'php'
+        working-directory: php
+        run: composer update --no-interaction --ignore-platform-req=ext-grpc
+
+      - name: Run the scenarios
+        run: python conformance/check.py --lang ${{ matrix.lang }}
+
+      - name: Install Hypothesis
+        run: pip install hypothesis pytest
+
+      # On failure, Hypothesis prints the smallest scenario it found as JSON.
+      # Save it under conformance/scenarios/ so it keeps being checked.
+      - name: Run random scenarios
+        working-directory: conformance
+        env:
+          CONFORMANCE_LANG: ${{ matrix.lang }}
+          CONFORMANCE_EXAMPLES: ${{ github.event_name == 'schedule' && '1000' || '50' }}
+        run: python -m pytest test_random.py -p no:cacheprovider

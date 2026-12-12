@@ -1,0 +1,14 @@
+{
+  "description": "RPC failures in an eager read, a write and a lazy read (I7).",
+  "seed": ["cities/tokyo"],
+  "steps": [
+    {"do": "app_span", "name": "request", "steps": [
+      {"do": "fail_next", "rpc": "BatchGetDocuments"},
+      {"do": "doc.get", "path": "cities/tokyo"},
+      {"do": "fail_next", "rpc": "Commit"},
+      {"do": "doc.set", "path": "cities/tokyo"},
+      {"do": "fail_next", "rpc": "RunQuery"},
+      {"do": "query.get", "path": "cities"}
+    ]}
+  ]
+}

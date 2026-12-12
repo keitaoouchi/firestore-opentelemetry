@@ -1,0 +1,18 @@
+{
+  "description": "Transactions whose span trees differ between client libraries (operations.md): no reads, no writes, a read after a write, and failed RPCs.",
+  "seed": ["cities/tokyo"],
+  "steps": [
+    {"do": "app_span", "name": "request", "steps": [
+      {"do": "transaction", "steps": [{"do": "tx.set", "path": "cities/osaka"}]},
+      {"do": "transaction", "steps": [{"do": "tx.get", "path": "cities/tokyo"}]},
+      {"do": "transaction", "steps": [{"do": "tx.set", "path": "cities/osaka"}, {"do": "tx.get", "path": "cities/tokyo"}]},
+      {"do": "transaction", "steps": [{"do": "tx.fail"}]},
+      {"do": "fail_next", "rpc": "Commit"},
+      {"do": "transaction", "steps": [{"do": "tx.get", "path": "cities/tokyo"}, {"do": "tx.set", "path": "cities/osaka"}]},
+      {"do": "fail_next", "rpc": "BeginTransaction"},
+      {"do": "transaction", "steps": [{"do": "tx.get", "path": "cities/tokyo"}, {"do": "tx.set", "path": "cities/osaka"}]},
+      {"do": "fail_next", "rpc": "Rollback"},
+      {"do": "transaction", "steps": [{"do": "tx.get", "path": "cities/tokyo"}]}
+    ]}
+  ]
+}

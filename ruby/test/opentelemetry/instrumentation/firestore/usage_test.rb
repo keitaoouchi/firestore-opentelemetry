@@ -43,6 +43,31 @@ describe 'Using firestore-opentelemetry' do
       _(span('Query.Get').attributes['gcp.firestore.doc_count']).must_equal 3
     end
 
+    it 'runs the block given to Query#get inside the operation span, not the RPC span' do
+      current = []
+      db.col('users').get { |_| current << OpenTelemetry::Trace.current_span.name }
+
+      _(current.uniq).must_equal ['Query.Get']
+    end
+
+    it 'parents a query read with Enumerator#next to the span current at the first read' do
+      enum = db.col('users').get
+      tracer = OpenTelemetry.tracer_provider.tracer('test')
+      tracer.in_span('request') { enum.next }
+      loop { enum.next }
+
+      _(span('Query.Get').parent_span_id).must_equal span('request').span_id
+      _(span('RunQuery').parent_span_id).must_equal span('Query.Get').span_id
+    end
+
+    it 'ends the spans of a query read with Enumerator#next and then abandoned' do
+      enum = db.col('users').get
+      enum.next
+      enum.rewind
+
+      _(spans.map(&:name)).must_equal ['RunQuery', 'Query.Get']
+    end
+
     it 'adds attributes identifying the database to every span' do
       db.doc('users/alice').get
 
@@ -82,6 +107,16 @@ describe 'Using firestore-opentelemetry' do
       _ { db.doc('users/alice').get }.must_raise StandardError
       _(span('BatchGetDocuments').status.code).must_equal OpenTelemetry::Trace::Status::ERROR
       _(span('DocumentReference.Get').events.map(&:name)).must_include 'exception'
+    end
+
+    it 'names the error class, with its namespace, in error.type' do
+      db.service.fail_next(Google::Cloud::Error.new('UNAVAILABLE'))
+
+      error = _ { db.doc('users/alice').get }.must_raise StandardError
+      %w[BatchGetDocuments DocumentReference.Get].each do |name|
+        _(span(name).attributes['error.type']).must_equal error.class.name
+      end
+      _(error.class.name).must_include '::'
     end
   end
 
