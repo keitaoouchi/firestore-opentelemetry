@@ -1,0 +1,40 @@
+# Runs the example apps against the Firestore emulator and sends their traces to
+# grafana/otel-lgtm, which bundles an OpenTelemetry Collector, Tempo, and Grafana.
+#
+#   docker compose up --build
+#   open http://localhost:3000/explore   (Tempo, no login needed)
+
+services:
+  lgtm:
+    image: grafana/otel-lgtm:0.43.0
+    ports:
+      - "3000:3000"   # Grafana
+      - "4317:4317"   # OTLP gRPC, for apps run outside Compose
+      - "4318:4318"   # OTLP HTTP
+    healthcheck:
+      test: ["CMD", "/otel-lgtm/docker/healthcheck.sh"]
+      interval: 2s
+      retries: 60
+
+  firestore:
+    build: ./firestore-emulator
+    ports:
+      - "8086:8086"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8086"]
+      interval: 2s
+      retries: 30
+
+  checkout-ruby:
+    build:
+      context: ..
+      dockerfile: examples/ruby/Dockerfile
+    environment:
+      FIRESTORE_EMULATOR_HOST: firestore:8086
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+      OTEL_SERVICE_NAME: checkout-ruby
+    depends_on:
+      lgtm:
+        condition: service_healthy
+      firestore:
+        condition: service_healthy
