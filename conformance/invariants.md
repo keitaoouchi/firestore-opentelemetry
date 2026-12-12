@@ -5,8 +5,9 @@ produces, independently of the language. It is the specification that the confor
 check, and the part of the repository that humans review. Code changes that keep these
 invariants green need no line-by-line review; changes to this file do.
 
-Status: **draft, awaiting approval.** Items marked *Proposed* change current behaviour in at
-least one package.
+Status: **draft, awaiting approval.** Where a package does not meet an invariant yet, the
+violation is listed in [known-violations.json](known-violations.json); the conformance tests fail
+both on a new violation and on a listed one that has gone away.
 
 ## Terms
 
@@ -76,7 +77,7 @@ Whenever control returns from instrumented code to its caller, the current conte
 that was current when control entered it. This holds for normal returns, for each item handed
 out by a lazy operation, and for exceptions.
 
-### I4. User code is not inside an RPC span *(Proposed)*
+### I4. User code is not inside an RPC span
 
 The current span while user code runs is never an RPC span.
 
@@ -93,9 +94,6 @@ and is fixed per language:
 A Ruby block runs inside the method call, so nesting under the operation span matches what the
 code says. Iterated results are read by the caller's own loop, so the loop body belongs to the
 caller.
-
-*Current behaviour:* Ruby runs the block of `Query#get` inside the `RunQuery` RPC span, which
-violates I4.
 
 ### I5. The span tree of each operation is fixed
 
@@ -124,16 +122,19 @@ When an exception leaves instrumented code, the innermost instrumentation span i
 and the caller receives the same exception object. Outer spans that the exception also leaves
 follow the same rules.
 
-*Current behaviour:* Ruby does not set `error.type`. Python sets the class name without its module
-(`__qualname__`). The semantic conventions ask for the "canonical class name"; this
-specification reads that as including the module, so that names from different libraries cannot
-collide.
+The semantic conventions ask for the "canonical class name" in `error.type`. This specification
+reads that as including the module or namespace, so that names from different libraries cannot
+collide. Python's built-in exceptions have no module (`ValueError`).
 
 ### I8. BulkWriter batches
 
-The parent of a batch span is the span that was current when the first write in the batch was
-enqueued. The spans that were current when the other writes were enqueued appear as links, each
-at most once, and the parent never appears among the links.
+Where `BulkWriter` commits batches on a background thread (Ruby, Python), the parent of a batch
+span is the span that was current when the first write in the batch was enqueued. The spans that
+were current when the other writes were enqueued appear as links, each at most once, and the
+parent never appears among the links.
+
+Where the caller's own `flush()` or `close()` commits the batch on the caller's thread (PHP), the
+batch span is an ordinary operation span: its parent is the current span at that call (I2).
 
 ### I9. Observing does not change behaviour
 
