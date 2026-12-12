@@ -35,6 +35,24 @@ jobs:
         working-directory: conformance
         run: python -m unittest test_check.py
 
+  # TLC checks every order of events the span models allow, then checks that
+  # each deliberately broken model yields a counter-example.
+  models:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      - uses: ./.github/actions/tla2tools
+
+      - name: Check the models and their mutants
+        run: python conformance/models/check_models.py
+
   scenarios:
     runs-on: ubuntu-latest
     strategy:
@@ -96,3 +114,12 @@ jobs:
           CONFORMANCE_LANG: ${{ matrix.lang }}
           CONFORMANCE_EXAMPLES: ${{ inputs.examples }}
         run: python -m pytest test_random.py -p no:cacheprovider
+
+      - uses: ./.github/actions/tla2tools
+
+      # The recorded spans must be a behaviour of the models; --self-test also
+      # requires every deliberately broken trace to be rejected.
+      - name: Validate traces against the models
+        run: >-
+          python conformance/models/trace_check.py --lang ${{ matrix.lang }} --self-test
+          --random ${{ inputs.examples >= 1000 && 50 || 5 }}

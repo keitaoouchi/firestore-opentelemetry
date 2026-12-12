@@ -1,0 +1,19 @@
+name: TLA+ tools
+description: >-
+  Downloads tla2tools.jar (TLC) at a pinned version, checks its digest, and
+  sets TLA2TOOLS_JAR to its path.
+
+runs:
+  using: composite
+  steps:
+    # GitHub's Ubuntu runners ship a JDK, so there is no setup-java step.
+    - name: Download tla2tools.jar
+      shell: bash
+      env:
+        VERSION: v1.8.0
+        SHA256: f2f243b0a8207e164e7291ef14d0c1fae7be9c7ff00f3b613a72fc407ac4e22a
+      run: |
+        jar="$RUNNER_TEMP/tla2tools.jar"
+        curl -fsSL --retry 3 -o "$jar" "https://github.com/tlaplus/tlaplus/releases/download/$VERSION/tla2tools.jar"
+        echo "$SHA256  $jar" | sha256sum --check
+        echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
