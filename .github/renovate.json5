@@ -1,6 +1,8 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  extends: ["config:recommended"],
+  // Actions are pinned to commit SHAs (a tag can be moved to point at other code);
+  // this keeps the pins and their `# vX.Y.Z` comments up to date.
+  extends: ["config:recommended", "helpers:pinGitHubActionDigests"],
   packageRules: [
     {
       description: "Only the newest version in Appraisals moves; the oldest is the supported minimum and changes by hand.",

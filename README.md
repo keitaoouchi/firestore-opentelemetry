@@ -11,14 +11,30 @@ DocumentReference.Set          (internal)  operation span: one per public API ca
    └─ Commit                   (client)    RPC span: one per request
 ```
 
-| Language | Directory | Package | Status |
-|---|---|---|---|
-| Ruby | [`ruby/`](ruby) | `firestore-opentelemetry` (RubyGems) | Early development |
-| Python | [`python/`](python) | `firestore-opentelemetry` (PyPI) | Early development |
-| PHP | [`php/`](php) | `keitaoouchi/firestore-opentelemetry` (Packagist) | Early development |
+| Language | Directory | Mirror | Package | Status |
+|---|---|---|---|---|
+| Ruby | [`ruby/`](ruby) | [firestore-opentelemetry-ruby](https://github.com/keitaoouchi/firestore-opentelemetry-ruby) | `firestore-opentelemetry` (RubyGems) | Early development |
+| Python | [`python/`](python) | [firestore-opentelemetry-python](https://github.com/keitaoouchi/firestore-opentelemetry-python) | `firestore-opentelemetry` (PyPI) | Early development |
+| PHP | [`php/`](php) | [firestore-opentelemetry-php](https://github.com/keitaoouchi/firestore-opentelemetry-php) | `keitaoouchi/firestore-opentelemetry` (Packagist) | Early development |
 
 Each package follows the conventions of its language's OpenTelemetry contrib repository,
 so it lives in its own directory with its own build, tests, and CI workflow.
+
+## Repository layout
+
+All development happens here, so that one pull request can change the span specification in
+[`conformance/`](conformance) and every package that implements it. Users of one language,
+though, should not have to wade through the other two. So each package directory is also
+mirrored to a repository of its own, with the package at its root:
+
+- On every push to `main`, the [Split](.github/workflows/split.yml) workflow runs
+  `git subtree split` on each directory and pushes the result to the mirror's `main`.
+  The split is deterministic, so each push fast-forwards the mirror.
+- A tag named `<directory>/v<version>`, such as `php/v0.1.0`, is pushed to that package's
+  mirror as `v<version>`. Packagist reads versions from these tags, since it can only
+  publish a package whose `composer.json` is at the root of a repository.
+- The mirrors are read-only. Please open issues and pull requests here; a pull request
+  opened against a mirror is closed with a pointer to this repository.
 
 ## Supported operations
 

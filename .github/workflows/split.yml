@@ -1,0 +1,113 @@
+name: Split
+
+# Mirrors each package directory to its own read-only repository, so users of one
+# language see a normal repository with only that package at its root:
+#
+#   ruby/    -> keitaoouchi/firestore-opentelemetry-ruby
+#   python/  -> keitaoouchi/firestore-opentelemetry-python
+#   php/     -> keitaoouchi/firestore-opentelemetry-php   (Packagist needs composer.json at the root)
+#
+# A push to main updates each mirror's main branch. A tag named <package>/v<version>,
+# such as php/v0.1.0, is pushed to that package's mirror as v<version>.
+#
+# `git subtree split` rewrites the history of one directory into commits that have it
+# at the root. It is deterministic: the same monorepo commit always gives the same split
+# commit, so every run produces a fast-forward of the previous one and no force push is
+# needed. (splitsh-lite, used by Symfony and Laravel, gives the same commits faster; at
+# this repository's size the built-in command is fast enough.)
+#
+# Each mirror has its own deploy key with write access, so a leaked key reaches one
+# mirror only. The private halves are secrets of the `mirrors` environment, not of the
+# repository. That environment only admits main and the release tags (set under
+# Settings > Environments), so no workflow running for a pull request or any other
+# branch can read the keys, even if it names the environment.
+
+on:
+  push:
+    branches: [main]
+    tags: ["ruby/v*", "python/v*", "php/v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    environment: mirrors
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: ruby
+            mirror: keitaoouchi/firestore-opentelemetry-ruby
+            secret: RUBY_MIRROR_DEPLOY_KEY
+          - package: python
+            mirror: keitaoouchi/firestore-opentelemetry-python
+            secret: PYTHON_MIRROR_DEPLOY_KEY
+          - package: php
+            mirror: keitaoouchi/firestore-opentelemetry-php
+            secret: PHP_MIRROR_DEPLOY_KEY
+    # Runs for the same package and ref wait for each other instead of racing to push.
+    # The ref is part of the group so that a pending tag run is never replaced by a
+    # newer main run.
+    concurrency:
+      group: split-${{ matrix.package }}-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Decide what to push
+        id: plan
+        env:
+          PACKAGE: ${{ matrix.package }}
+          REF: ${{ github.ref }}
+        run: |
+          case "$REF" in
+            refs/heads/main)
+              echo "target=refs/heads/main" >> "$GITHUB_OUTPUT" ;;
+            "refs/tags/$PACKAGE/v"*)
+              echo "target=refs/tags/${REF#"refs/tags/$PACKAGE/"}" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "Nothing to mirror for $PACKAGE from $REF."
+              echo "target=" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.plan.outputs.target != ''
+        with:
+          persist-credentials: false
+          # The split walks the whole history of the directory.
+          fetch-depth: 0
+
+      - name: Split ${{ matrix.package }}/
+        id: split
+        if: steps.plan.outputs.target != ''
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          commit=$(git subtree split --prefix="$PACKAGE" "$GITHUB_SHA")
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "$PACKAGE/ at $GITHUB_SHA splits to $commit"
+
+      - name: Push to ${{ matrix.mirror }}
+        if: steps.plan.outputs.target != ''
+        env:
+          DEPLOY_KEY: ${{ secrets[matrix.secret] }}
+          SECRET_NAME: ${{ matrix.secret }}
+          MIRROR: ${{ matrix.mirror }}
+          COMMIT: ${{ steps.split.outputs.commit }}
+          TARGET: ${{ steps.plan.outputs.target }}
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::error::The secret $SECRET_NAME is not set. Add a deploy key with write access to $MIRROR and store its private key as $SECRET_NAME in the mirrors environment."
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/mirror_key
+          chmod 600 ~/.ssh/mirror_key
+          # GitHub's published host key, pinned rather than fetched with ssh-keyscan:
+          # https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/mirror_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          # No --force: if the mirror has commits that are not in the split, the push
+          # fails instead of discarding them.
+          git push "git@github.com:$MIRROR.git" "$COMMIT:$TARGET"

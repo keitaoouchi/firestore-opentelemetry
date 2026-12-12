@@ -4,6 +4,10 @@ OpenTelemetry instrumentation for [google-cloud-firestore](https://github.com/go
 
 > Status: early development. Tested against google-cloud-firestore 2.13 and 3.3 on the Firestore emulator.
 
+> Development happens in the [firestore-opentelemetry](https://github.com/keitaoouchi/firestore-opentelemetry) monorepo, next to the Ruby,
+> Python and PHP packages. Its `ruby/` directory is mirrored, read-only, to
+> [firestore-opentelemetry-ruby](https://github.com/keitaoouchi/firestore-opentelemetry-ruby). Please open issues and pull requests in the monorepo.
+
 It emits two layers of spans, using the same span names and `gcp.firestore.*` attributes
 as the official Java and Node.js clients:
 
@@ -77,7 +81,7 @@ User-supplied attributes take precedence over generated ones.
 | `BatchGetDocuments`, `RunQuery`, `RunAggregationQuery`, `ListDocuments`, `ListCollectionIds`, `PartitionQuery`, `BeginTransaction`, `Commit`, `Rollback`, `BatchWrite` | client | every RPC |
 
 Which operations get a span, and why, is decided for all languages at once; see
-[Supported operations](../README.md#supported-operations). With RPC spans on, the internal
+[Supported operations](https://github.com/keitaoouchi/firestore-opentelemetry#supported-operations). With RPC spans on, the internal
 `PartitionQuery` span holds one client span of the same name per page of partitions.
 
 Each retry inside `Client#transaction` adds an `Initiate transaction retry` event to `Transaction.Run`.
