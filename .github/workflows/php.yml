@@ -1,0 +1,85 @@
+name: PHP
+
+on:
+  push:
+    branches: [main]
+    paths: ["php/**", ".github/workflows/php.yml"]
+  pull_request:
+    paths: ["php/**", ".github/workflows/php.yml"]
+  workflow_dispatch:
+  # Nightly, to catch breakage from new google/cloud-firestore releases even when no PR is open.
+  schedule:
+    - cron: "0 0 * * *"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: php
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["8.2", "8.3", "8.4", "8.5"]
+        # lowest: the oldest versions composer.json allows, including
+        # google/cloud-firestore 2.0.0 and google/gax 1.39.0. highest: today's.
+        dependencies: ["lowest", "highest"]
+    name: unit (${{ matrix.php }}, ${{ matrix.dependencies }})
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: opentelemetry
+          coverage: none
+
+      # The unit tests run on a fake transport, so they need no grpc extension.
+      - name: Install
+        run: |
+          composer update --no-interaction --ignore-platform-req=ext-grpc \
+            ${{ matrix.dependencies == 'lowest' && '--prefer-lowest' || '' }}
+          composer show google/cloud-firestore google/gax | grep -E '^(name|versions)'
+
+      - name: Unit and contract tests (fake transport)
+        run: vendor/bin/phpunit --testsuite unit
+
+      - name: Static analysis
+        if: matrix.dependencies == 'highest'
+        run: vendor/bin/phpstan analyse --no-progress
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: opentelemetry, grpc
+          coverage: none
+
+      - name: Install
+        run: composer update --no-interaction
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Start Firestore emulator
+        run: |
+          npx --yes firebase-tools@latest setup:emulators:firestore
+          nohup java -jar ~/.cache/firebase/emulators/cloud-firestore-emulator-*.jar \
+            --host=127.0.0.1 --port=8086 > emulator.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8086 && exit 0; sleep 1; done
+          cat emulator.log; exit 1
+
+      - name: Integration tests (Firestore emulator over gRPC)
+        run: vendor/bin/phpunit --testsuite integration
+        env:
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8086
