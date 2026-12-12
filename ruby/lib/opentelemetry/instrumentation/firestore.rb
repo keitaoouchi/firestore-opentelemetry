@@ -52,5 +52,6 @@ end
 
 require_relative 'firestore/version'
 require_relative 'firestore/span_recorder'
+require_relative 'firestore/lazy_read'
 require_relative 'firestore/patch'
 require_relative 'firestore/instrumentation'

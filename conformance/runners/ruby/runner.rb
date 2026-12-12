@@ -130,7 +130,9 @@ class Runner
   end
 
   def run
-    run_steps(@scenario.fetch('steps'), '')
+    # On a thread of its own, so that no stale reference to a dropped result
+    # stays on this thread's stack, where the conservative GC would find it.
+    Thread.new { run_steps(@scenario.fetch('steps'), '') }.join
     @handles.clear
     GC.start
     { language: 'ruby', spans: @recorder.spans, steps: @steps, rpcs: RpcLog.calls }

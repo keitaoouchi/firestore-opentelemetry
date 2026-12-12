@@ -5,7 +5,7 @@ produces, independently of the language. It is the specification that the confor
 check, and the part of the repository that humans review. Code changes that keep these
 invariants green need no line-by-line review; changes to this file do.
 
-Status: **draft, awaiting approval.** Where a package does not meet an invariant yet, the
+Status: **approved** (2026-12-12). All three packages meet every invariant. Where a package does not meet an invariant yet, the
 violation is listed in [known-violations.json](known-violations.json); the conformance tests fail
 both on a new violation and on a listed one that has gone away.
 
