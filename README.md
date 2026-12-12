@@ -36,6 +36,22 @@ mirrored to a repository of its own, with the package at its root:
 - The mirrors are read-only. Please open issues and pull requests here; a pull request
   opened against a mirror is closed with a pointer to this repository.
 
+## CI
+
+[CI](.github/workflows/ci.yml) is the one workflow that runs on pushes and pull requests. It
+finds the package directories a change touches and calls only their workflows
+([Ruby](.github/workflows/ruby.yml), [Python](.github/workflows/python.yml),
+[PHP](.github/workflows/php.yml)), plus the [conformance](.github/workflows/conformance.yml)
+scenarios for those packages. Its last job, **All checks passed**, succeeds when every called
+workflow passed or had nothing to check, so it is the only check a branch rule needs to require.
+
+- Unit tests run on every supported runtime against the oldest and the newest supported client.
+  Integration tests against the Firestore emulator run on the oldest and the newest runtime.
+- Every night, CI runs all three packages against their newest dependencies, to catch an
+  upstream release that breaks the instrumentation before a user does.
+- The emulator is downloaded once per pinned firebase-tools release and then cached
+  ([action](.github/actions/firestore-emulator/action.yml)).
+
 ## Supported operations
 
 An operation gets an operation span only when both the Java and the Node.js clients trace it,

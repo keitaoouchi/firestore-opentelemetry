@@ -1,0 +1,37 @@
+name: Firestore emulator
+description: >-
+  Starts the Cloud Firestore emulator on 127.0.0.1:8086 in the background.
+  The emulator jar is cached per firebase-tools version, so only a cache miss
+  runs npm; a hit starts the emulator in a few seconds.
+
+runs:
+  using: composite
+  steps:
+    # The jar comes from firebase-tools, which also checks its digest. Pinning the
+    # version keeps the download reproducible; Renovate bumps it (see renovate.json5).
+    - name: Pin firebase-tools
+      shell: bash
+      run: echo "FIREBASE_TOOLS_VERSION=15.39.0" >> "$GITHUB_ENV"
+
+    - name: Restore the emulator jar
+      id: cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/.cache/firebase/emulators
+        key: firestore-emulator-${{ runner.os }}-firebase-tools-${{ env.FIREBASE_TOOLS_VERSION }}
+
+    - name: Download the emulator jar
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: npx --yes "firebase-tools@${FIREBASE_TOOLS_VERSION}" setup:emulators:firestore
+
+    # GitHub's Ubuntu runners ship Temurin 21, which the emulator needs, so there
+    # is no setup-java step. JAVA_HOME_21_X64 points at it.
+    - name: Start the emulator
+      shell: bash
+      run: |
+        java="${JAVA_HOME_21_X64:?This runner has no Java 21}/bin/java"
+        nohup "$java" -jar ~/.cache/firebase/emulators/cloud-firestore-emulator-*.jar \
+          --host=127.0.0.1 --port=8086 > "$RUNNER_TEMP/firestore-emulator.log" 2>&1 &
+        for _ in $(seq 1 30); do curl -sf http://127.0.0.1:8086 > /dev/null && exit 0; sleep 1; done
+        cat "$RUNNER_TEMP/firestore-emulator.log"; exit 1

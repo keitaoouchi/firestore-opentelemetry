@@ -1,0 +1,34 @@
+name: Composer cache
+description: >-
+  Restores and saves Composer's download cache for php/. There is no
+  composer.lock (php/ is a library), so this caches the downloaded archives,
+  not vendor/: `composer update` still resolves versions, it just reads most
+  of them from disk.
+
+inputs:
+  flavor:
+    description: Which dependency set the job resolves, such as "lowest" or "highest".
+    default: highest
+
+runs:
+  using: composite
+  steps:
+    - name: Find Composer's cache
+      id: dir
+      shell: bash
+      run: echo "dir=$(composer config --global cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+    # The week number in the key makes a fresh cache once a week, so new upstream
+    # releases end up in it instead of being downloaded by every run.
+    - name: Week number
+      id: week
+      shell: bash
+      run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ steps.dir.outputs.dir }}
+        key: composer-${{ runner.os }}-${{ inputs.flavor }}-${{ hashFiles('php/composer.json') }}-${{ steps.week.outputs.week }}
+        restore-keys: |
+          composer-${{ runner.os }}-${{ inputs.flavor }}-${{ hashFiles('php/composer.json') }}-
+          composer-${{ runner.os }}-${{ inputs.flavor }}-

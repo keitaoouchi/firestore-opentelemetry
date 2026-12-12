@@ -1,15 +1,13 @@
 name: Ruby
 
+# Called by ci.yml when ruby/ changes, and every night.
 on:
-  push:
-    branches: [main]
-    paths: ["ruby/**", ".github/workflows/ruby.yml"]
-  pull_request:
-    paths: ["ruby/**", ".github/workflows/ruby.yml"]
-  workflow_dispatch:
-  # Nightly, to catch breakage from new google-cloud-firestore releases even when no PR is open.
-  schedule:
-    - cron: "0 0 * * *"
+  workflow_call:
+    inputs:
+      latest-only:
+        description: Test only against the newest google-cloud-firestore (the nightly run).
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -41,6 +39,15 @@ jobs:
       fail-fast: false
       matrix:
         ruby: ["3.3", "3.4", "4.0"]
+        # The integration tests check that the patches still fit the real gem.
+        # That depends on the gem's version, not Ruby's, so the oldest and the
+        # newest Ruby are enough.
+        include:
+          - ruby: "3.3"
+            integration: true
+          - ruby: "4.0"
+            integration: true
+    name: test (${{ matrix.ruby }}${{ matrix.integration && ', integration' || '' }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -52,27 +59,25 @@ jobs:
           bundler-cache: true
           working-directory: ruby
 
+      # There is no Gemfile.lock, so this resolves the newest google-cloud-firestore.
       - name: Unit tests (fake Firestore)
         run: bundle exec rake test
 
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Start Firestore emulator
-        run: |
-          npx --yes firebase-tools@latest setup:emulators:firestore
-          nohup java -jar ~/.cache/firebase/emulators/cloud-firestore-emulator-*.jar \
-            --host=127.0.0.1 --port=8086 > emulator.log 2>&1 &
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8086 && exit 0; sleep 1; done
-          cat emulator.log; exit 1
+      - uses: ./.github/actions/firestore-emulator
+        if: matrix.integration
 
       # Runs the integration suite once per entry in Appraisals: the oldest
-      # supported google-cloud-firestore and the latest one.
+      # supported google-cloud-firestore and the latest one. The nightly run
+      # skips the oldest, which cannot change overnight.
       - name: Integration tests (real google-cloud-firestore on the emulator)
+        if: matrix.integration
         run: |
           bundle exec appraisal install
-          bundle exec appraisal rake test:integration
+          if [ "$LATEST_ONLY" = true ]; then
+            bundle exec appraisal "$(bundle exec appraisal list | tail -n 1)" rake test:integration
+          else
+            bundle exec appraisal rake test:integration
+          fi
         env:
           FIRESTORE_EMULATOR_HOST: 127.0.0.1:8086
+          LATEST_ONLY: ${{ inputs.latest-only }}
