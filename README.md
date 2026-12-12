@@ -19,6 +19,36 @@ DocumentReference.Set          (internal)  operation span: one per public API ca
 Each package follows the conventions of its language's OpenTelemetry contrib repository,
 so it lives in its own directory with its own build, tests, and CI workflow.
 
+## Supported operations
+
+An operation gets an operation span only when both the Java and the Node.js clients trace it,
+under the name they share. Every span then has a counterpart in both official clients, so one
+dashboard or alert covers services written in any of these languages. Every RPC still gets an
+RPC span, whether or not its operation gets one.
+
+| Operation span | Ruby | Python |
+|---|---|---|
+| `DocumentReference.Get` / `.Create` / `.Set` / `.Update` / `.Delete` | ✓ | ✓ |
+| `DocumentReference.ListCollections` | ✓ | ✓ |
+| `CollectionReference.Add` / `.ListDocuments` | ✓ | ✓ |
+| `Query.Get` | ✓ | ✓ |
+| `AggregationQuery.Get` | ✓ | ✓ |
+| `PartitionQuery` | ✓ | ✓ |
+| `Batch.Commit` | ✓ | ✓ |
+| `BulkWriter.Commit` | ✓ | ✓ |
+| `Transaction.Run` | ✓ | ✓ |
+| `Transaction.Get.Document` / `.Query` / `.Documents` / `.AggregationQuery` | ✓ | ✓ |
+| `Transaction.Commit` / `.Rollback` | ✓ | ✓ |
+
+These get RPC spans only:
+
+| Operation | Why | Ruby | Python |
+|---|---|---|---|
+| Vector queries (`find_nearest`) | Neither client names them | no such API | `RunQuery` |
+| Pipelines | Only the Java client names them (`Pipeline.Execute`) | no such API | `ExecutePipeline` |
+
+Each package's README maps these spans to its own methods.
+
 ## License
 
 [Apache-2.0](LICENSE)

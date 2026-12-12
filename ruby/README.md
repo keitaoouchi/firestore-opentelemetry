@@ -76,10 +76,9 @@ User-supplied attributes take precedence over generated ones.
 | `BulkWriter.Commit` | internal | each batch a `BulkWriter` sends, on its worker thread |
 | `BatchGetDocuments`, `RunQuery`, `RunAggregationQuery`, `ListDocuments`, `ListCollectionIds`, `PartitionQuery`, `BeginTransaction`, `Commit`, `Rollback`, `BatchWrite` | client | every RPC |
 
-Operation spans use the names the Java and Node.js clients use, so one dashboard covers all
-three. An operation gets one only when both clients name it. `PartitionQuery` is the name both
-use for the operation, so with RPC spans on, an internal `PartitionQuery` span holds one client
-span of the same name per page of partitions.
+Which operations get a span, and why, is decided for all languages at once; see
+[Supported operations](../README.md#supported-operations). With RPC spans on, the internal
+`PartitionQuery` span holds one client span of the same name per page of partitions.
 
 Each retry inside `Client#transaction` adds an `Initiate transaction retry` event to `Transaction.Run`.
 
