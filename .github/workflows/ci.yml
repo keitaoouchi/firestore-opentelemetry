@@ -1,0 +1,125 @@
+name: CI
+
+# The single entry point for CI. It works out which packages a change touches,
+# runs the workflow of each (ruby.yml, python.yml, php.yml, conformance.yml),
+# and ends with one job, "All checks passed", that sums them up. Make that job
+# the only required status check: path filters on the individual workflows
+# would leave a required check that never starts, and the pull request stuck.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # Nightly, to catch breakage from new upstream releases even when no PR is
+  # open: every package against its newest dependencies, and many more random
+  # conformance scenarios than a pull request runs.
+  schedule:
+    - cron: "0 0 * * *"
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run for the previous one. Runs on
+# main get a group of their own, so every commit there is checked.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      ruby: ${{ steps.diff.outputs.ruby }}
+      python: ${{ steps.diff.outputs.python }}
+      php: ${{ steps.diff.outputs.php }}
+      conformance: ${{ steps.diff.outputs.conformance }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # For a pull request, HEAD is GitHub's test merge of the branch into the
+      # base, so HEAD^1 is the base and the diff is exactly what the PR brings.
+      # Anything unusual (a scheduled or manual run, a first push, a force push
+      # whose "before" commit is gone) runs everything.
+      - name: Find the packages this change touches
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT" in
+            pull_request) base=HEAD^1 ;;
+            push) base=$BEFORE ;;
+            *) base= ;;
+          esac
+          if [ -n "$base" ] && files=$(git diff --name-only "$base" HEAD 2> /dev/null); then
+            printf 'Changed files:\n%s\n' "$files"
+          else
+            echo "No usable diff for this event; running everything."
+            files=all
+          fi
+
+          touches() { [ "$files" = all ] || grep -Eq "$1" <<< "$files"; }
+          shared='^\.github/(workflows/ci\.yml|actions/)'
+
+          langs=()
+          for lang in ruby python php; do
+            if touches "^$lang/|^\.github/workflows/$lang\.yml|$shared"; then
+              echo "$lang=true" >> "$GITHUB_OUTPUT"
+              langs+=("\"$lang\"")
+            else
+              echo "$lang=false" >> "$GITHUB_OUTPUT"
+            fi
+          done
+          # A change to the checker or the scenarios concerns every package.
+          if touches "^conformance/|^\.github/workflows/conformance\.yml"; then
+            langs=('"python"' '"ruby"' '"php"')
+          fi
+          echo "conformance=[$(IFS=,; echo "${langs[*]}")]" | tee -a "$GITHUB_OUTPUT"
+
+  ruby:
+    needs: changes
+    if: needs.changes.outputs.ruby == 'true'
+    uses: ./.github/workflows/ruby.yml
+    with:
+      latest-only: ${{ github.event_name == 'schedule' }}
+
+  python:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    uses: ./.github/workflows/python.yml
+    with:
+      latest-only: ${{ github.event_name == 'schedule' }}
+
+  php:
+    needs: changes
+    if: needs.changes.outputs.php == 'true'
+    uses: ./.github/workflows/php.yml
+    with:
+      latest-only: ${{ github.event_name == 'schedule' }}
+
+  conformance:
+    needs: changes
+    if: needs.changes.outputs.conformance != '[]'
+    uses: ./.github/workflows/conformance.yml
+    with:
+      langs: ${{ needs.changes.outputs.conformance }}
+      examples: ${{ github.event_name == 'schedule' && 1000 || 50 }}
+
+  # A skipped workflow counts as passing: it had nothing to check.
+  passed:
+    name: All checks passed
+    needs: [changes, ruby, python, php, conformance]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sum up
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in success|skipped) ;; *) exit 1 ;; esac
+          done
