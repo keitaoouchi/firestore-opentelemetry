@@ -117,13 +117,17 @@ When an exception leaves instrumented code, the innermost instrumentation span i
 
 - has status `ERROR`,
 - has exactly one exception event,
-- has `error.type` set to the exception's fully qualified class name,
+- has `error.type` set to the exception's class name, including its namespace or module
+  (`Google::Cloud::NotFoundError`, `google.api_core.exceptions.NotFound`,
+  `Google\ApiCore\ApiException`),
 
 and the caller receives the same exception object. Outer spans that the exception also leaves
 follow the same rules.
 
 *Current behaviour:* Ruby does not set `error.type`. Python sets the class name without its module
-(`__qualname__`), which the semantic conventions do not recommend for exceptions.
+(`__qualname__`). The semantic conventions ask for the "canonical class name"; this
+specification reads that as including the module, so that names from different libraries cannot
+collide.
 
 ### I8. BulkWriter batches
 
