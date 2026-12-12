@@ -35,6 +35,8 @@ write batch) is skipped for that language.
 ## What a human reviews
 
 - `invariants.md`: what is promised.
+- `operations.md`: the span tree each step must produce (I5), and why it differs between languages
+  where it does.
 - `check.py` and `test_check.py`: how the promise is judged. Every rule has a test showing that it
   catches a broken observation.
 - `known-violations.json`: where a package falls short today. The run fails on a violation that

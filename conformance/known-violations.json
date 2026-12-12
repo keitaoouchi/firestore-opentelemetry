@@ -1,11 +1,28 @@
 {
   "python": {
-    "errors": ["I7"]
+    "errors": [
+      "I7"
+    ],
+    "transaction-shapes": [
+      "I7"
+    ]
   },
   "ruby": {
-    "errors": ["I7"],
-    "transaction": ["I7"],
-    "query-user-code": ["I4"],
-    "lazy-query-abandoned": ["I1", "I2"]
+    "errors": [
+      "I7"
+    ],
+    "transaction": [
+      "I7"
+    ],
+    "query-user-code": [
+      "I4"
+    ],
+    "lazy-query-abandoned": [
+      "I1",
+      "I2"
+    ],
+    "transaction-shapes": [
+      "I7"
+    ]
   }
 }

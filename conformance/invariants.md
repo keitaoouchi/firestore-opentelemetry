@@ -97,8 +97,8 @@ caller.
 
 ### I5. The span tree of each operation is fixed
 
-Each call to a public API produces the span tree listed for it in the expected operations table
-(added with the conformance tests), and nothing else. In particular:
+Each call to a public API produces the span tree listed for it in the expected operations table,
+[operations.md](operations.md), and nothing else. In particular:
 
 - A public method that delegates to another traced public method on the same object produces one
   operation span, not two (`Transaction#get` for a document calls `Transaction#get_all` in Ruby).

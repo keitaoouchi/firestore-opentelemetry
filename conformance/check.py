@@ -22,6 +22,7 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -85,8 +86,13 @@ class Trace:
 
 
 def check(normal: Observation, *, uninstrumented: Observation | None = None,
-          double: Observation | None = None) -> list[Violation]:
-    """Every violation of I1 to I9 in one scenario's observations."""
+          double: Observation | None = None, scenario: dict[str, Any] | None = None,
+          table: Table | None = None) -> list[Violation]:
+    """Every violation of I1 to I9 in one scenario's observations.
+
+    The expected span trees (I5) are compared only when the scenario is given; the table
+    defaults to operations.md.
+    """
     trace = Trace(normal)
     violations = [
         *_observation_is_complete(trace),
@@ -99,6 +105,8 @@ def check(normal: Observation, *, uninstrumented: Observation | None = None,
         *_i7_errors(trace),
         *_i8_bulk_writer(trace),
     ]
+    if scenario is not None:
+        violations += _i5_expected_trees(trace, scenario, table or load_table())
     if double is not None:
         violations += _i5_double_install(trace, Trace(double))
     if uninstrumented is not None:
@@ -197,6 +205,238 @@ def _tree(t: Trace) -> list[str]:
 
     walk(None, 0)
     return lines
+
+
+# The expected operations table (operations.md) -------------------------------------------
+
+@dataclass(frozen=True)
+class Node:
+    """One line of an expected tree, or one span of an observed one."""
+
+    name: str
+    kind: str = ""
+    children: tuple[Node, ...] = ()
+    repeat: bool = False  # " +": one or more in a row
+    optional: bool = False  # " ?": zero or one
+    placeholder: bool = False  # "{step}": the trees of the nested steps of that kind
+    failed: bool = False  # observed only: the span has status ERROR
+
+
+# Entry name ("doc.get", "read, first") -> language ("" for every language) -> trees.
+Table = dict[str, dict[str, list[Node]]]
+
+
+def load_table(path: Path = HERE / "operations.md") -> Table:
+    table: Table = {}
+    heading = None
+    lines = path.read_text().splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("### ") or line.startswith("#### "):
+            heading = line.split(" ", 1)[1].strip()
+        elif line.startswith("```tree"):
+            lang = line[len("```tree"):].strip()
+            body = []
+            i += 1
+            while not lines[i].startswith("```"):
+                body.append(lines[i])
+                i += 1
+            if heading is None:
+                raise ValueError(f"{path}: a tree before any heading")
+            table.setdefault(heading, {})[lang] = _parse_tree(body)
+        i += 1
+    return table
+
+
+def _parse_tree(lines: list[str]) -> list[Node]:
+    if [line.strip() for line in lines] == ["(none)"]:
+        return []
+    parsed = [(len(line) - len(line.lstrip()), line.strip()) for line in lines if line.strip()]
+
+    def build(start: int, end: int, depth: int) -> list[Node]:
+        nodes = []
+        i = start
+        while i < end:
+            indent, text = parsed[i]
+            if indent != depth:
+                raise ValueError(f"bad indentation in expected tree: {text!r}")
+            j = i + 1
+            while j < end and parsed[j][0] > depth:
+                j += 1
+            if text.startswith("{") and text.endswith("}"):
+                nodes.append(Node(text[1:-1], placeholder=True))
+            else:
+                repeat, optional = text.endswith(" +"), text.endswith(" ?")
+                text = text.removesuffix(" +").removesuffix(" ?")
+                name, _, kind = text.rpartition(" (")
+                nodes.append(Node(name, kind.rstrip(")"), tuple(build(i + 1, j, depth + 2)), repeat, optional))
+            i = j
+        return nodes
+
+    return build(0, len(parsed), 0)
+
+
+def _entry(table: Table, name: str, lang: str) -> list[Node] | None:
+    trees = table.get(name)
+    if trees is None:
+        return None
+    return trees.get(lang, trees.get(""))
+
+
+def _expand(nodes: list[Node], table: Table, lang: str, nested: list[str]) -> list[Node]:
+    """Replaces each "{step}" line with the trees of the nested steps of that kind."""
+    out: list[Node] = []
+    for node in nodes:
+        if node.placeholder:
+            for index, _ in enumerate(s for s in nested if s == node.name):
+                first = _entry(table, f"{node.name}, first", lang) if index == 0 else None
+                out += _expand(first if first is not None else _entry(table, node.name, lang) or [],
+                               table, lang, nested)
+        else:
+            out.append(Node(node.name, node.kind, tuple(_expand(list(node.children), table, lang, nested)),
+                            node.repeat, node.optional))
+    return out
+
+
+def _matches(expected: list[Node], observed: list[Node], raises: bool = False) -> bool:
+    """Whether the observed spans match the expected lines, in order.
+
+    With raises, the step raised: a failed span may end its run of siblings early, and a failed
+    span without children matches a line whatever its children.
+    """
+    if not expected:
+        return not observed
+    head, rest = expected[0], expected[1:]
+    if head.optional and _matches(rest, observed, raises):
+        return True
+    if not observed or not _same(head, observed[0], raises):
+        return False
+    if raises and observed[0].failed and len(observed) == 1:
+        return True  # the client stopped at this failure
+    if head.repeat and _matches(expected, observed[1:], raises):
+        return True  # one more of the same
+    if head.kind == "client" and observed[0].failed and _matches(expected, observed[1:], raises):
+        return True  # a failed attempt, retried
+    return _matches(rest, observed[1:], raises)
+
+
+def _same(expected: Node, observed: Node, raises: bool) -> bool:
+    if expected.name != observed.name or expected.kind != observed.kind:
+        return False
+    if raises and observed.failed and not observed.children:
+        return True  # the client rejected the call before sending anything
+    return _matches(list(expected.children), list(observed.children), raises)
+
+
+def _observed_tree(t: Trace, step: Step) -> list[Node]:
+    spans = [s for s in t.instrumentation_spans() if t.step_of(s) is step]
+    ids = {s["id"] for s in spans}
+
+    def children(parent: str | None) -> tuple[Node, ...]:
+        return tuple(
+            Node(s["name"], s["kind"], children(s["id"]), failed=s["status"] == "error")
+            for s in sorted(spans, key=lambda s: s["start"])
+            if (s["parent"] if s["parent"] in ids else None) == parent
+        )
+
+    return list(children(None))
+
+
+def _render(nodes: list[Node], depth: int = 0) -> list[str]:
+    if not nodes and depth == 0:
+        return ["(none)"]
+    lines = []
+    for node in nodes:
+        if node.placeholder:
+            lines.append("  " * depth + "{" + node.name + "}")
+            continue
+        status = " ERROR" if node.failed else ""
+        mark = " +" if node.repeat else " ?" if node.optional else ""
+        lines.append("  " * depth + f"{node.name} ({node.kind}){mark}{status}")
+        lines += _render(list(node.children), depth + 1)
+    return lines
+
+
+def _scenario_steps(steps: list[dict[str, Any]], prefix: str = "") -> dict[str, dict[str, Any]]:
+    """The scenario's steps by the ids runners give them: "0", "0.1", ..."""
+    found = {}
+    for index, step in enumerate(steps):
+        step_id = f"{prefix}{index}"
+        found[step_id] = step
+        if step["do"] == "app_span":
+            found.update(_scenario_steps(step["steps"], f"{step_id}."))
+    return found
+
+
+NOT_COMPARED = {"app_span", "fail_next"}
+
+
+def _qualifiers(step: Step, source: dict[str, Any], body: list[dict[str, Any]], first: bool) -> list[str]:
+    found = []
+    if first:
+        found.append("first")
+    if step.get("error"):
+        found.append("raises")
+    if step["do"] == "transaction":
+        if not any(s["do"] == "tx.get" for s in body):
+            found.append("no reads")
+        if not any(s["do"] == "tx.set" for s in body):
+            found.append("no writes")
+    return found
+
+
+def _select(table: Table, do: str, qualifiers: list[str], lang: str) -> tuple[str, list[Node]] | None:
+    """The entry with the most of the step's qualifiers that has a tree for the language."""
+    for size in range(len(qualifiers), -1, -1):
+        for chosen in combinations(qualifiers, size):
+            name = ", ".join([do, *chosen])
+            tree = _entry(table, name, lang)
+            if tree is not None:
+                return name, tree
+    return None
+
+
+def _i5_expected_trees(t: Trace, scenario: dict[str, Any], table: Table) -> Iterator[Violation]:
+    lang = t.obs.get("language", "")
+    by_id = _scenario_steps(scenario["steps"])
+    read_handles: set[str] = set()
+    for step in t.steps:
+        if step["do"] in NOT_COMPARED:
+            continue
+        source = by_id.get(step["id"], {})
+        first = False
+        if step["do"] == "query.open":
+            read_handles.discard(source.get("as"))  # a handle name may be reused for a new query
+        if step["do"] == "read":
+            first = source.get("handle") not in read_handles
+            read_handles.add(source.get("handle"))
+            if step.get("error"):
+                read_handles.discard(source.get("handle"))  # a read after it may start again
+        observed = _observed_tree(t, step)
+        if step.get("error") and not observed:
+            continue  # rejected before it started an operation
+        body = source.get("steps", [])
+        if step["do"] == "transaction":
+            fails = [i for i, s in enumerate(body) if s["do"] == "tx.fail"]
+            body = body[: fails[0]] if fails else body
+        selected = _select(table, step["do"], _qualifiers(step, source, body, first), lang)
+        if selected is None:
+            yield Violation("I5", f"operations.md has no tree for step {step['do']!r}")
+            continue
+        name, tree = selected
+        nested = [s["do"] for s in body]
+        # A body that raises stops at the step that raised, which the observation does not
+        # name, so any shorter run of the nested steps is accepted too.
+        runs = range(len(nested), -1, -1) if step.get("error") else [len(nested)]
+        candidates = [_expand(tree, table, lang, nested[:n]) for n in runs]
+        if not any(_matches(expected, observed, bool(step.get("error"))) for expected in candidates):
+            yield Violation(
+                "I5",
+                f"step {step['id']} ({name}) does not match operations.md:\n  expected: "
+                + "\n            ".join(_render(candidates[0])) + "\n  observed: "
+                + "\n            ".join(_render(observed)),
+            )
 
 
 def _i5_double_install(t: Trace, double: Trace) -> Iterator[Violation]:
@@ -357,6 +597,7 @@ def run_scenario(lang: str, scenario: dict[str, Any]) -> list[Violation] | None:
         normal,
         uninstrumented=observe(lang, scenario, "uninstrumented"),
         double=observe(lang, scenario, "double"),
+        scenario=scenario,
     )
 
 

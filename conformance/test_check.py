@@ -12,7 +12,7 @@ import copy
 import unittest
 from typing import Any
 
-from check import check
+from check import check, load_table
 
 
 def span(span_id: str, name: str, kind: str, parent: str | None, start: int, end: int, **extra: Any) -> dict[str, Any]:
@@ -38,6 +38,7 @@ def valid() -> dict[str, Any]:
             span("w1", "first", "internal", None, 10, 12, foreign=True),
             span("w2", "second", "internal", None, 13, 15, foreign=True),
             span("bulk", "BulkWriter.Commit", "internal", "w1", 16, 18, links=["w2"]),
+            span("bw", "BatchWrite", "client", "bulk", 17, 17),
         ],
         "steps": [
             step("0", "app_span", 2, 21, None),
@@ -46,6 +47,12 @@ def valid() -> dict[str, Any]:
         ],
         "rpcs": ["BatchGetDocuments", "BatchWrite"],
     }
+
+
+SCENARIO = {"steps": [
+    {"do": "app_span", "name": "request", "steps": [{"do": "doc.get", "path": "cities/tokyo"}]},
+    {"do": "bulk", "writes": [{"path": "cities/a", "app_span": "first"}, {"path": "cities/b", "app_span": "second"}]},
+]}
 
 
 def find(obs: dict[str, Any], span_id: str) -> dict[str, Any]:
@@ -114,6 +121,71 @@ class CheckerTest(unittest.TestCase):
         twice = valid()
         twice["spans"].append(span("op2", "DocumentReference.Get", "internal", "app", 5, 6))
         self.assertIn("I5", invariants(valid(), double=twice))
+
+    def test_i5_a_valid_observation_matches_the_table(self) -> None:
+        self.assertEqual(check(valid(), scenario=SCENARIO), [])
+
+    def test_i5_an_rpc_span_of_the_wrong_kind(self) -> None:
+        obs = valid()
+        find(obs, "rpc")["kind"] = "internal"
+        self.assertIn("I5", invariants(obs, scenario=SCENARIO))
+
+    def test_i5_a_missing_rpc_span(self) -> None:
+        obs = valid()
+        obs["spans"] = [s for s in obs["spans"] if s["id"] != "rpc"]
+        self.assertIn("I5", invariants(obs, scenario=SCENARIO))
+
+    def test_i5_failed_attempts_may_come_before_the_rpc(self) -> None:
+        obs = valid()
+        obs["spans"].append(span("try", "BatchGetDocuments", "client", "op", 4, 5, status="error"))
+        self.assertNotIn("I5", invariants(obs, scenario=SCENARIO))
+
+    def test_i5_an_rpc_span_repeated_after_it_succeeded(self) -> None:
+        obs = valid()
+        obs["spans"].append(span("again", "BatchGetDocuments", "client", "op", 6, 6))
+        self.assertIn("I5", invariants(obs, scenario=SCENARIO))
+
+    def test_i5_a_step_the_table_does_not_list(self) -> None:
+        obs = valid()
+        obs["steps"][1]["do"] = "doc.frobnicate"
+        self.assertIn("I5", invariants(obs, scenario=SCENARIO))
+
+    def test_i5_a_language_tree_replaces_the_shared_one(self) -> None:
+        obs = valid()
+        obs["language"] = "python"
+        obs["steps"][1]["do"] = "doc.delete"
+        find(obs, "op")["name"] = "DocumentReference.Delete"
+        find(obs, "rpc")["name"] = "Commit"
+        self.assertNotIn("I5", invariants(obs, scenario=SCENARIO))
+        obs["language"] = "ruby"
+        self.assertIn("I5", invariants(obs, scenario=SCENARIO))
+
+    def test_i5_a_transaction_has_no_reads_after_its_body_raises(self) -> None:
+        scenario = {"steps": [{"do": "transaction", "steps": [
+            {"do": "tx.get", "path": "a/1"}, {"do": "tx.fail"}, {"do": "tx.get", "path": "a/2"}]}]}
+        obs = {
+            "language": "php",
+            "spans": [
+                span("run", "Transaction.Run", "internal", None, 2, 11),
+                span("begin", "BeginTransaction", "client", "run", 3, 3),
+                span("get", "Transaction.Get.Document", "internal", "run", 4, 6),
+                span("bgd", "BatchGetDocuments", "client", "get", 5, 5),
+                span("rb", "Transaction.Rollback", "internal", "run", 7, 9),
+                span("rbr", "Rollback", "client", "rb", 8, 8),
+            ],
+            "steps": [step("0", "transaction", 1, 12, None, error={"type": "ValueError"})],
+            "rpcs": ["BeginTransaction", "BatchGetDocuments", "Rollback"],
+        }
+        self.assertNotIn("I5", invariants(obs, scenario=scenario))
+        # The read after tx.fail cannot have run.
+        obs["spans"] += [span("get2", "Transaction.Get.Document", "internal", "run", 6, 6),
+                         span("bgd2", "BatchGetDocuments", "client", "get2", 6, 6)]
+        self.assertIn("I5", invariants(obs, scenario=scenario))
+
+    def test_the_table_parses(self) -> None:
+        table = load_table()
+        self.assertIn("doc.get", table)
+        self.assertEqual(table["doc.get"][""][0].children[0].kind, "client")
 
     def test_i6_an_rpc_that_outlives_its_operation(self) -> None:
         obs = valid()
