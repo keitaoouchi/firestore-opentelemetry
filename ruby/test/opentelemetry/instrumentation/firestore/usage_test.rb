@@ -83,6 +83,16 @@ describe 'Using firestore-opentelemetry' do
       _(span('BatchGetDocuments').status.code).must_equal OpenTelemetry::Trace::Status::ERROR
       _(span('DocumentReference.Get').events.map(&:name)).must_include 'exception'
     end
+
+    it 'names the error class, with its namespace, in error.type' do
+      db.service.fail_next(Google::Cloud::Error.new('UNAVAILABLE'))
+
+      error = _ { db.doc('users/alice').get }.must_raise StandardError
+      %w[BatchGetDocuments DocumentReference.Get].each do |name|
+        _(span(name).attributes['error.type']).must_equal error.class.name
+      end
+      _(error.class.name).must_include '::'
+    end
   end
 
   describe 'with_attributes: adding contextual attributes' do
