@@ -60,6 +60,11 @@ class CheckerTest(unittest.TestCase):
     def test_a_valid_observation_passes(self) -> None:
         self.assertEqual(check(valid(), uninstrumented=valid(), double=valid()), [])
 
+    def test_a_parent_the_runner_did_not_report(self) -> None:
+        obs = valid()
+        find(obs, "rpc")["parent"] = "missing"
+        self.assertIn("runner", invariants(obs))
+
     def test_i1_a_span_that_never_ends(self) -> None:
         obs = valid()
         find(obs, "rpc")["end_calls"] = 0

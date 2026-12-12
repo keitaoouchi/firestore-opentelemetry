@@ -197,7 +197,8 @@ class Runner:
             db.document(step["path"]).delete()
             return None
         if do == "col.add":
-            db.collection(step["path"]).add({"n": 1})
+            # A fixed ID, so that later reads return the same results with and without the instrumentation.
+            db.collection(step["path"]).add({"n": 1}, document_id="added")
             return None
         if do == "query.get":
             return [d.id for d in db.collection(step["path"]).get()]

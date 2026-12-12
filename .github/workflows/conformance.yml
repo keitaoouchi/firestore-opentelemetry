@@ -7,6 +7,9 @@ on:
   pull_request:
     paths: ["conformance/**", "python/**", "ruby/**", "php/**", ".github/workflows/conformance.yml"]
   workflow_dispatch:
+  # Nightly, with many more random scenarios than a pull request runs.
+  schedule:
+    - cron: "0 1 * * *"
 
 permissions:
   contents: read
@@ -68,3 +71,15 @@ jobs:
 
       - name: Run the scenarios
         run: python conformance/check.py --lang ${{ matrix.lang }}
+
+      - name: Install Hypothesis
+        run: pip install hypothesis pytest
+
+      # On failure, Hypothesis prints the smallest scenario it found as JSON.
+      # Save it under conformance/scenarios/ so it keeps being checked.
+      - name: Run random scenarios
+        working-directory: conformance
+        env:
+          CONFORMANCE_LANG: ${{ matrix.lang }}
+          CONFORMANCE_EXAMPLES: ${{ github.event_name == 'schedule' && '1000' || '50' }}
+        run: python -m pytest test_random.py -p no:cacheprovider

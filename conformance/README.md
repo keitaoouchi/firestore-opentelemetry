@@ -15,11 +15,19 @@ python conformance/check.py --lang python   # needs the python/ package installe
 python conformance/check.py --lang ruby     # needs `bundle install` in ruby/
 python conformance/check.py --lang php      # needs `composer update` in php/ and ext-opentelemetry
 python -m unittest conformance/test_check.py
+CONFORMANCE_LANG=ruby python -m pytest conformance/test_random.py   # needs hypothesis and pytest
 ```
 
 Each scenario runs three times per language: with the instrumentation enabled once (`normal`),
 enabled twice (`double`, for I5) and not at all (`uninstrumented`, for I9). `CONFORMANCE_PYTHON`
 picks the interpreter for the Python runner; it defaults to the one running the checker.
+
+`test_random.py` has Hypothesis build random scenarios from the same steps (50 per language on a
+pull request, 1,000 nightly; `CONFORMANCE_EXAMPLES` sets the number). When one breaks an
+invariant, Hypothesis shrinks it to the smallest scenario that still does and prints it as JSON;
+save that under `scenarios/` so it keeps being checked. Random scenarios tolerate every invariant
+that `known-violations.json` lists for the language, since they cannot tell which listed bug they
+hit.
 
 A scenario that uses an API a language does not have (PHP has no lazy queries and no explicit
 write batch) is skipped for that language.

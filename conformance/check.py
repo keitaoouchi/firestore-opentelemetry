@@ -89,6 +89,7 @@ def check(normal: Observation, *, uninstrumented: Observation | None = None,
     """Every violation of I1 to I9 in one scenario's observations."""
     trace = Trace(normal)
     violations = [
+        *_observation_is_complete(trace),
         *_i1_ends_once(trace),
         *_i2_parents(trace),
         *_i3_context_restored(trace),
@@ -103,6 +104,14 @@ def check(normal: Observation, *, uninstrumented: Observation | None = None,
     if uninstrumented is not None:
         violations += _i9_no_behaviour_change(trace, Trace(uninstrumented))
     return violations
+
+
+def _observation_is_complete(t: Trace) -> Iterator[Violation]:
+    """Every span a span refers to must be in the observation; otherwise the runner lost it."""
+    for span in t.obs["spans"]:
+        for ref in [span["parent"], *span["links"]]:
+            if ref is not None and ref not in t.spans:
+                yield Violation("runner", f"{span['name']} refers to span {ref!r}, which the runner did not report")
 
 
 def _i1_ends_once(t: Trace) -> Iterator[Violation]:
@@ -246,40 +255,52 @@ def _i8_bulk_writer(t: Trace) -> Iterator[Violation]:
     for step in t.steps:
         if step["do"] != "bulk":
             continue
-        enqueued = [w["current"] for w in step["writes"]]
         batches = [s for s in t.instrumentation_spans() if s["name"] == "BulkWriter.Commit" and t.step_of(s) is step]
         if not batches:
-            yield Violation("I8", f"step {step['id']} produced no BulkWriter.Commit span")
+            if step.get("error") is None:  # PHP rejects two writes to one document before sending any
+                yield Violation("I8", f"step {step['id']} produced no BulkWriter.Commit span")
             continue
-        # Every batch in these scenarios holds all the writes of its step.
-        for batch in batches:
-            if step.get("batch_thread") == "caller":
-                # Committed synchronously by close() or flush(): I2 applies.
+        if step.get("batch_thread") == "caller":
+            # Committed synchronously by close() or flush(): I2 applies.
+            for batch in batches:
                 if batch["parent"] != step["before"]:
                     yield Violation(
                         "I8",
                         f"BulkWriter.Commit has parent {t.name(batch['parent'])}, "
                         f"expected {t.name(step['before'])}, current at close()",
                     )
-                continue
-            if batch["parent"] != enqueued[0]:
-                yield Violation(
-                    "I8",
-                    f"BulkWriter.Commit has parent {t.name(batch['parent'])}, "
-                    f"expected {t.name(enqueued[0])}, current at the first write",
-                )
+            continue
+        # The span current at each write, in order; None where no span was current.
+        enqueued = [w["current"] for w in step["writes"]]
+        for batch in batches:
             links = batch["links"]
             if len(links) != len(set(links)):
                 yield Violation("I8", "BulkWriter.Commit links a span more than once")
             if batch["parent"] in links:
                 yield Violation("I8", "BulkWriter.Commit links its own parent")
-            expected = {s for s in enqueued[1:] if s is not None and s != enqueued[0]}
-            if set(links) != expected:
-                yield Violation(
-                    "I8",
-                    f"BulkWriter.Commit links {sorted(t.name(s) for s in links)}, "
-                    f"expected {sorted(t.name(s) for s in expected)}",
-                )
+            if not (set(links) | {batch["parent"]}) <= set(enqueued):
+                yield Violation("I8", "BulkWriter.Commit refers to a span that enqueued none of its writes")
+        if len(batches) > 1:
+            # Which write went into which batch is not observed; check only that every span is referred to.
+            referred = {s for b in batches for s in [b["parent"], *b["links"]] if s is not None}
+            if referred != set(enqueued) - {None}:
+                yield Violation("I8", f"the batches refer to {sorted(t.name(s) for s in referred)}, "
+                                      f"expected {sorted(t.name(s) for s in set(enqueued) - {None})}")
+            continue
+        (batch,) = batches
+        expected_links = set(enqueued[1:]) - {None, enqueued[0]}
+        if batch["parent"] != enqueued[0]:
+            yield Violation(
+                "I8",
+                f"BulkWriter.Commit has parent {t.name(batch['parent'])}, "
+                f"expected {t.name(enqueued[0])}, current at the first write",
+            )
+        if set(batch["links"]) != expected_links:
+            yield Violation(
+                "I8",
+                f"BulkWriter.Commit links {sorted(t.name(s) for s in batch['links'])}, "
+                f"expected {sorted(t.name(s) for s in expected_links)}",
+            )
 
 
 def _i9_no_behaviour_change(t: Trace, plain: Trace) -> Iterator[Violation]:

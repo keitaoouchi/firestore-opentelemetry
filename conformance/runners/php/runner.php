@@ -96,7 +96,8 @@ final class Recorder implements SpanProcessorInterface
         foreach ($this->started as $id => [$start, $span]) {
             $data = $span->toSpanData();
             $out[] = [
-                'id' => $id,
+                // PHP turns an array key of decimal digits into an integer; a span ID can be one.
+                'id' => (string) $id,
                 'name' => $data->getName(),
                 'kind' => $kinds[$data->getKind()],
                 'foreign' => $data->getInstrumentationScope()->getName() === APP_SCOPE,

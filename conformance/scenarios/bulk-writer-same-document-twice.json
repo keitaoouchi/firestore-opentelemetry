@@ -1,0 +1,17 @@
+{
+  "description": "Two writes to one document cannot share a batch, so BulkWriter sends two (I8). Found by test_random.py.",
+  "steps": [
+    {
+      "do": "bulk",
+      "writes": [
+        {
+          "path": "cities/tokyo"
+        },
+        {
+          "path": "cities/tokyo",
+          "app_span": "first"
+        }
+      ]
+    }
+  ]
+}
