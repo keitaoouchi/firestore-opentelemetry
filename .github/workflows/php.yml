@@ -43,7 +43,7 @@ jobs:
         run: |
           composer update --no-interaction --ignore-platform-req=ext-grpc \
             ${{ matrix.dependencies == 'lowest' && '--prefer-lowest' || '' }}
-          composer show google/cloud-firestore google/gax | grep -E '^(name|versions)'
+          composer show --direct | grep -E "^google/(cloud-firestore|gax) "
 
       - name: Unit and contract tests (fake transport)
         run: vendor/bin/phpunit --testsuite unit
