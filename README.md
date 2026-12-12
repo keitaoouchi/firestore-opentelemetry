@@ -14,7 +14,7 @@ DocumentReference.Set          (internal)  operation span: one per public API ca
 | Language | Directory | Package | Status |
 |---|---|---|---|
 | Ruby | [`ruby/`](ruby) | `firestore-opentelemetry` (RubyGems) | Early development |
-| Python | `python/` | `firestore-opentelemetry` (PyPI) | Planned |
+| Python | [`python/`](python) | `firestore-opentelemetry` (PyPI) | Early development |
 
 Each package follows the conventions of its language's OpenTelemetry contrib repository,
 so it lives in its own directory with its own build, tests, and CI workflow.
