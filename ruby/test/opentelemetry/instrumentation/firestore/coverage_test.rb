@@ -59,6 +59,18 @@ describe 'instrumented operations' do
     end
   end
 
+  describe 'partition queries' do
+    it 'wraps every page of PartitionQuery RPCs in one PartitionQuery operation' do
+      partitions = db.col_group('users').partitions(3)
+
+      _(partitions.size).must_equal 3
+      operation = spans.find { |s| s.name == 'PartitionQuery' && s.kind == :internal }
+      rpcs = spans.select { |s| s.name == 'PartitionQuery' && s.kind == :client }
+      _(rpcs.size).must_equal 2
+      _(rpcs.all? { |rpc| child_of?(rpc, operation) }).must_equal true
+    end
+  end
+
   describe 'transactions' do
     it 'wraps the whole transaction in Transaction.Run, with reads and the commit inside it' do
       db.transaction do |tx|

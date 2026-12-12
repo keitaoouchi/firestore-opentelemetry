@@ -68,12 +68,18 @@ User-supplied attributes take precedence over generated ones.
 | `CollectionReference.Add` / `.ListDocuments` | internal | `CollectionReference#add`, `#list_documents` |
 | `Query.Get` | internal | `Query#get` (`#run`), when the results are iterated |
 | `AggregationQuery.Get` | internal | `AggregateQuery#get`, when the results are iterated |
+| `PartitionQuery` | internal | `CollectionGroup#partitions` |
 | `Batch.Commit` | internal | `Batch#commit` |
 | `Transaction.Run` | internal | `Client#transaction`, `Client#read_only_transaction` |
 | `Transaction.Get.Document` / `.Query` / `.Documents` / `.AggregationQuery` | internal | `Transaction#get` (`#run`), `#get_all` (and aliases), `#get_aggregate` |
 | `Transaction.Commit` / `.Rollback` | internal | `Transaction#commit`, `#rollback` |
 | `BulkWriter.Commit` | internal | each batch a `BulkWriter` sends, on its worker thread |
 | `BatchGetDocuments`, `RunQuery`, `RunAggregationQuery`, `ListDocuments`, `ListCollectionIds`, `PartitionQuery`, `BeginTransaction`, `Commit`, `Rollback`, `BatchWrite` | client | every RPC |
+
+Operation spans use the names the Java and Node.js clients use, so one dashboard covers all
+three. An operation gets one only when both clients name it. `PartitionQuery` is the name both
+use for the operation, so with RPC spans on, an internal `PartitionQuery` span holds one client
+span of the same name per page of partitions.
 
 Each retry inside `Client#transaction` adds an `Initiate transaction retry` event to `Transaction.Run`.
 
