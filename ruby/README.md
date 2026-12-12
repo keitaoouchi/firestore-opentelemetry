@@ -35,6 +35,9 @@ end
 
 Your Firestore code does not change.
 
+For a runnable example that sends traces to Grafana Tempo, see
+[examples/](https://github.com/keitaoouchi/firestore-opentelemetry/tree/main/examples) in the monorepo.
+
 ### Options
 
 | Option | Default | Description |

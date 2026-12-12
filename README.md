@@ -11,6 +11,13 @@ DocumentReference.Set          (internal)  operation span: one per public API ca
    └─ Commit                   (client)    RPC span: one per request
 ```
 
+Here is one request of the [example checkout service](examples) in Grafana Tempo: a query, a
+transaction that Firestore aborts and the client retries, BulkWriter batches sent from worker
+threads, an aggregation query, and a write batch. `docker compose up` in [`examples/`](examples)
+reproduces it with the Firestore emulator.
+
+![A checkout trace in Grafana Tempo](examples/screenshots/checkout-trace.png)
+
 | Language | Directory | Mirror | Package | Status |
 |---|---|---|---|---|
 | Ruby | [`ruby/`](ruby) | [firestore-opentelemetry-ruby](https://github.com/keitaoouchi/firestore-opentelemetry-ruby) | `firestore-opentelemetry` (RubyGems) | Early development |
