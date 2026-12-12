@@ -32,9 +32,7 @@ module OpenTelemetry
           return yield OpenTelemetry::Trace.current_span if current_operation&.receiver.equal?(receiver)
 
           extra = attributes
-          if path && config[:record_document_paths]
-            extra = (extra || {}).merge('gcp.firestore.document_path' => receiver.path)
-          end
+          extra = (extra || {}).merge('gcp.firestore.document_path' => receiver.path) if path && config[:record_document_paths]
           span_attributes = base_attributes(service_of(receiver), extra)
           span_attributes['db.operation.name'] = name
           collection = collection_name(receiver)
@@ -80,7 +78,7 @@ module OpenTelemetry
           # A streaming RPC's span lasts until the caller drains the stream or stops iterating early.
           Enumerator.new do |yielder|
             tracer.in_span(name, attributes: attributes, kind: :client) do
-              call.call.each { |response| yielder << response }
+              yield.each { |response| yielder << response }
             end
           end
         end
@@ -88,11 +86,11 @@ module OpenTelemetry
         def rpc_as_events(name, streaming:, &call)
           span = OpenTelemetry::Trace.current_span
           span.add_event("Firestore.#{name}: Start")
-          return call.call.tap { span.add_event("Firestore.#{name}: Completed") } unless streaming
+          return yield.tap { span.add_event("Firestore.#{name}: Completed") } unless streaming
 
           Enumerator.new do |yielder|
             count = 0
-            call.call.each do |response|
+            yield.each do |response|
               count += 1
               yielder << response
             end
@@ -121,7 +119,7 @@ module OpenTelemetry
           when ::Google::Cloud::Firestore::DocumentReference
             receiver.document_path.split('/')[-2]
           when ::Google::Cloud::Firestore::Query
-            receiver.query&.from&.first&.collection_id
+            receiver.query&.from&.first&.collection_id # rubocop:disable Style/SafeNavigationChainLength -- each level is optional in the proto
           end
         end
 

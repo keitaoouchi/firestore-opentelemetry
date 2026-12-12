@@ -98,10 +98,10 @@ module Google
         def col(path) = CollectionReference.new(path, self)
         def col_group(id) = CollectionGroup.new(id, self)
 
-        def get_all(*paths)
+        def get_all(*paths, &)
           return enum_for(:get_all, *paths) unless block_given?
 
-          service.get_documents(paths.flatten.map { |p| p.respond_to?(:path) ? p.path : p }).each { |doc| yield doc }
+          service.get_documents(paths.flatten.map { |p| p.respond_to?(:path) ? p.path : p }).each(&)
         end
         alias get_docs get_all
         alias find get_all
@@ -177,10 +177,10 @@ module Google
           @client = client
         end
 
-        def get
+        def get(&)
           return enum_for(:get) unless block_given?
 
-          client.service.run_query(path, nil).each { |doc| yield doc }
+          client.service.run_query(path, nil).each(&)
         end
         alias run get
 
@@ -225,10 +225,10 @@ module Google
           @client = client
         end
 
-        def get
+        def get(&)
           return enum_for(:get) unless block_given?
 
-          client.service.run_aggregate_query(parent_path, nil).each { |snapshot| yield snapshot }
+          client.service.run_aggregate_query(parent_path, nil).each(&)
         end
       end
 
@@ -259,16 +259,16 @@ module Google
 
         def service = client.service
 
-        def get_all(*docs)
+        def get_all(*docs, &)
           return enum_for(:get_all, *docs) unless block_given?
 
           paths = docs.flatten.map { |d| d.respond_to?(:path) ? d.path : d }
-          service.get_documents(paths, transaction: transaction_or_create).each { |doc| yield doc }
+          service.get_documents(paths, transaction: transaction_or_create).each(&)
         end
         alias get_docs get_all
         alias find get_all
 
-        def get(obj)
+        def get(obj, &)
           obj = client.col(obj) if obj.is_a?(String) && obj.split('/').size.odd?
           obj = client.doc(obj) if obj.is_a?(String)
 
@@ -280,15 +280,15 @@ module Google
 
           return enum_for(:get, obj) unless block_given?
 
-          service.run_query(obj.path, nil, transaction: transaction_or_create).each { |doc| yield doc }
+          service.run_query(obj.path, nil, transaction: transaction_or_create).each(&)
         end
         alias run get
 
-        def get_aggregate(aggregate_query)
+        def get_aggregate(aggregate_query, &)
           return enum_for(:get_aggregate, aggregate_query) unless block_given?
 
           service.run_aggregate_query(aggregate_query.parent_path, nil, transaction: transaction_or_create)
-                 .each { |snapshot| yield snapshot }
+                 .each(&)
         end
 
         def set(path, data, merge: nil) = writes << [:set, path, data]
@@ -305,7 +305,8 @@ module Google
         private
 
         def writes = (@writes ||= [])
-        def transaction_or_create = (@transaction_id ||= service.begin_transaction(nil))
+        # Same name as the real Transaction's private method.
+        def transaction_or_create = (@transaction_id ||= service.begin_transaction(nil)) # rubocop:disable Naming/MemoizedInstanceVariableName
       end
 
       # The real BulkWriter hands operations to a scheduler that commits them in

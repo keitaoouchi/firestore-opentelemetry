@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 require 'rake/testtask'
+require 'rubocop/rake_task'
+
+RuboCop::RakeTask.new
 
 # Unit tests against the fake Firestore. No emulator needed.
 Rake::TestTask.new do |t|
@@ -17,4 +20,4 @@ Rake::TestTask.new('test:integration') do |t|
   t.warning = false
 end
 
-task default: :test
+task default: %i[test rubocop]

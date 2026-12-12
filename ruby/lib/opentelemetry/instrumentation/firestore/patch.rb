@@ -53,9 +53,7 @@ module OpenTelemetry
 
         def define_traced_method(method_name, span_name, lazy:, counts:, path:, attributes:)
           define_method(method_name) do |*args, **kwargs, &block|
-            if block.nil? && lazy && (lazy == true || lazy.call(*args))
-              return super(*args, **kwargs, &block)
-            end
+            return super(*args, **kwargs, &block) if block.nil? && lazy && (lazy == true || lazy.call(*args))
 
             name = span_name.is_a?(String) ? span_name : span_name.call(*args)
             SpanRecorder.operation(name, receiver: self, path: path, attributes: attributes) do |span|
