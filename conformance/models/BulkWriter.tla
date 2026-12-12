@@ -11,7 +11,9 @@
 (* full or a document repeats, PHP cuts them when the writer is closed.    *)
 (*                                                                         *)
 (* In Ruby and Python ("background"), batches are committed on worker     *)
-(* threads, at any moment and possibly two at a time. A batch span        *)
+(* threads, at any moment and possibly two at a time. Batches are cut in   *)
+(* order, but a later batch may start before an earlier one: Python's      *)
+(* default SendMode.parallel hands each batch to an executor. A batch span *)
 (* cannot have every write's span as parent, so it takes the span current  *)
 (* at the batch's first write and links the others. In PHP ("caller"),     *)
 (* the caller commits the batches itself when it closes the writer, so the *)
@@ -35,11 +37,12 @@ VARIABLES
     ctx,        \* the caller's context: a stack of application span ids
     written,    \* Seq of [doc, ctx]: every write enqueued, in order
     buffered,   \* Seq of [doc, ctx]: the writes not yet in a batch
+    queued,     \* Seq of batches cut but not yet being committed
     commits,    \* the commits in progress: a set of [batch, rpc, phase]
     closing,    \* "open", "closing" (inside close()), "closed"
     finished
 
-vars == <<spans, ctx, written, buffered, commits, closing, finished>>
+vars == <<spans, ctx, written, buffered, queued, commits, closing, finished>>
 
 Top == IF ctx = <<>> THEN 0 ELSE ctx[Len(ctx)]
 NewId == Len(spans) + 1
@@ -59,13 +62,13 @@ AppStart ==
     /\ ~CallerBusy /\ ~finished /\ AppCount < MaxApp
     /\ Start("app", Top, {})
     /\ ctx' = Append(ctx, NewId)
-    /\ UNCHANGED <<written, buffered, commits, closing, finished>>
+    /\ UNCHANGED <<written, buffered, queued, commits, closing, finished>>
 
 AppEnd ==
     /\ ~CallerBusy /\ ~finished /\ ctx # <<>>
     /\ End(Top)
     /\ ctx' = SubSeq(ctx, 1, Len(ctx) - 1)
-    /\ UNCHANGED <<written, buffered, commits, closing, finished>>
+    /\ UNCHANGED <<written, buffered, queued, commits, closing, finished>>
 
 ---------------------------------------------------------------------------
 \* Enqueueing. Where repeats are rejected, a second write to a document
@@ -76,18 +79,18 @@ Enqueue(d) ==
     /\ RejectRepeats => d \notin DocsIn(written)
     /\ written' = Append(written, [doc |-> d, ctx |-> Top])
     /\ buffered' = Append(buffered, [doc |-> d, ctx |-> Top])
-    /\ UNCHANGED <<spans, ctx, commits, closing, finished>>
+    /\ UNCHANGED <<spans, ctx, queued, commits, closing, finished>>
 
 Close ==
     /\ closing = "open" /\ ~finished
     /\ closing' = "closing"
-    /\ UNCHANGED <<spans, ctx, written, buffered, commits, finished>>
+    /\ UNCHANGED <<spans, ctx, written, buffered, queued, commits, finished>>
 
 \* close() returns once every write has been committed.
 Closed ==
-    /\ closing = "closing" /\ buffered = <<>> /\ commits = {}
+    /\ closing = "closing" /\ buffered = <<>> /\ queued = <<>> /\ commits = {}
     /\ closing' = "closed"
-    /\ UNCHANGED <<spans, ctx, written, buffered, commits, finished>>
+    /\ UNCHANGED <<spans, ctx, written, buffered, queued, commits, finished>>
 
 ---------------------------------------------------------------------------
 \* Committing a batch: its span, then its BatchWrite RPC under it.
@@ -102,34 +105,44 @@ LinksOf(batch) ==
 Cuts == {n \in 1..MaxBatch :
             n <= Len(buffered) /\ Cardinality(DocsIn(SubSeq(buffered, 1, n))) = n}
 
+\* Cutting a batch is not observable; committing it is.
+Cut ==
+    /\ ~finished
+    /\ \E n \in Cuts :
+        /\ queued' = Append(queued, SubSeq(buffered, 1, n))
+        /\ buffered' = SubSeq(buffered, n + 1, Len(buffered))
+    /\ UNCHANGED <<spans, ctx, written, commits, closing, finished>>
+
+Without(seq, k) == SubSeq(seq, 1, k - 1) \o SubSeq(seq, k + 1, Len(seq))
+
 CommitStart ==
     /\ ~finished /\ Cardinality(commits) < Workers
-    \* In caller mode, batches are committed one at a time inside close().
+    \* In caller mode, batches are committed one at a time, in order, inside close().
     /\ Mode = "caller" => closing = "closing" /\ commits = {}
-    /\ \E n \in Cuts :
-        LET batch == SubSeq(buffered, 1, n) IN
-        /\ Start("BulkWriter.Commit", ParentOf(batch), LinksOf(batch))
-        /\ buffered' = SubSeq(buffered, n + 1, Len(buffered))
+    /\ \E k \in DOMAIN queued :
+        /\ Mode = "caller" => k = 1
+        /\ Start("BulkWriter.Commit", ParentOf(queued[k]), LinksOf(queued[k]))
+        /\ queued' = Without(queued, k)
     /\ commits' = commits \cup {[batch |-> NewId, rpc |-> 0, phase |-> "started"]}
-    /\ UNCHANGED <<ctx, written, closing, finished>>
+    /\ UNCHANGED <<ctx, written, buffered, closing, finished>>
 
 CommitRpcStart(c) ==
     /\ c.phase = "started"
     /\ Start("BatchWrite", c.batch, {})
     /\ commits' = (commits \ {c}) \cup {[c EXCEPT !.rpc = NewId, !.phase = "sending"]}
-    /\ UNCHANGED <<ctx, written, buffered, closing, finished>>
+    /\ UNCHANGED <<ctx, written, buffered, queued, closing, finished>>
 
 CommitRpcEnd(c) ==
     /\ c.phase = "sending"
     /\ End(c.rpc)
     /\ commits' = (commits \ {c}) \cup {[c EXCEPT !.phase = "sent"]}
-    /\ UNCHANGED <<ctx, written, buffered, closing, finished>>
+    /\ UNCHANGED <<ctx, written, buffered, queued, closing, finished>>
 
 CommitEnd(c) ==
     /\ c.phase = "sent"
     /\ End(c.batch)
     /\ commits' = commits \ {c}
-    /\ UNCHANGED <<ctx, written, buffered, closing, finished>>
+    /\ UNCHANGED <<ctx, written, buffered, queued, closing, finished>>
 
 ---------------------------------------------------------------------------
 
@@ -139,19 +152,19 @@ CommitEnd(c) ==
 \* writer (it raised before getting there).
 Finish ==
     /\ ~finished /\ closing \in {"open", "closed"} /\ ctx = <<>> /\ commits = {}
-    /\ Mode = "background" => buffered = <<>>
+    /\ Mode = "background" => buffered = <<>> /\ queued = <<>>
     /\ finished' = TRUE
-    /\ UNCHANGED <<spans, ctx, written, buffered, commits, closing>>
+    /\ UNCHANGED <<spans, ctx, written, buffered, queued, commits, closing>>
 
 Init ==
-    /\ spans = <<>> /\ ctx = <<>> /\ written = <<>> /\ buffered = <<>>
+    /\ spans = <<>> /\ ctx = <<>> /\ written = <<>> /\ buffered = <<>> /\ queued = <<>>
     /\ commits = {} /\ closing = "open" /\ finished = FALSE
 
 Next ==
     \/ AppStart \/ AppEnd
     \/ \E d \in Docs : Enqueue(d)
     \/ Close \/ Closed
-    \/ CommitStart
+    \/ Cut \/ CommitStart
     \/ \E c \in commits : CommitRpcStart(c) \/ CommitRpcEnd(c) \/ CommitEnd(c)
     \/ Finish
 

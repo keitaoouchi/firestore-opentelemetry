@@ -287,9 +287,19 @@ def broken_versions(trace: Trace) -> list[tuple[str, Trace]]:
             "an operation gets another parent",
             lambda ev: ev[first].update(parent=ev[first]["parent"] + 1 if ev[first]["parent"] == 0 else 0),
         )
-    linked = [i for i in instrumented if events[i]["links"]]
-    if linked:
-        variant("a batch loses a link", lambda ev: ev[linked[0]].update(links=frozenset()))
+    # The models leave open where batches are cut, so a write whose span is
+    # dropped from one batch's links could have gone into another batch that
+    # references the same span. Drop only a link no other batch references:
+    # then no cut explains the broken trace.
+    batches = [i for i in instrumented if events[i]["name"] == "BulkWriter.Commit"]
+
+    def referenced_elsewhere(i: int, span: int) -> bool:
+        return any(span == events[j]["parent"] or span in events[j]["links"] for j in batches if j != i)
+
+    lonely = [(i, span) for i in batches for span in sorted(events[i]["links"]) if not referenced_elsewhere(i, span)]
+    if lonely:
+        at, span = lonely[0]
+        variant("a batch loses a link", lambda ev: ev[at].update(links=ev[at]["links"] - {span}))
     return out
 
 

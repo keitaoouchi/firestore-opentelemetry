@@ -106,8 +106,8 @@ MUTANTS = [
         "BulkWriter",
         "BulkWriter_caller.cfg",
         "close() returns before the last commit ends",
-        'closing = "closing" /\\ buffered = <<>> /\\ commits = {}',
-        'closing = "closing" /\\ buffered = <<>>',
+        'buffered = <<>> /\\ queued = <<>> /\\ commits = {}',
+        'buffered = <<>> /\\ queued = <<>>',
     ),
 ]
 

@@ -20,16 +20,16 @@ follows the design in the orders it was run in.
 | Model | What it covers | Invariants |
 |---|---|---|
 | `LazyRead.tla` | A lazy query (Ruby `Query#get` without a block, Python `Query.stream`) read to the end, dropped part-way and reclaimed by the garbage collector at any later moment, or never read, interleaved with application spans and an eager document get | I1, I2, I3, I6 as invariants; dropped queries end eventually (a liveness property, under fairness for the collector) |
-| `BulkWriter.tla` | Writes enqueued from changing spans, cut into batches of at most `MaxBatch` with no document twice in a batch, committed on up to `Workers` threads at once (Ruby, Python) or by the caller in `close()` (PHP) | I1, I3, I6, I8, and that `close()` returns only after every batch span has ended |
+| `BulkWriter.tla` | Writes enqueued from changing spans, cut into batches of at most `MaxBatch` with no document twice in a batch, committed on up to `Workers` threads at once and in any order (Ruby, Python), or in order by the caller in `close()` (PHP) | I1, I3, I6, I8, and that `close()` returns only after every batch span has ended |
 
 Each `.cfg` file fixes the bounds and the language-specific constants:
 
 | Configuration | Distinct states |
 |---|---|
 | `LazyRead.cfg` | 38,655 |
-| `BulkWriter_background_python.cfg` (a repeated document goes to the next batch) | 2,108,282 |
-| `BulkWriter_background_ruby.cfg` (a repeated document raises until the writer flushes) | 38,660 |
-| `BulkWriter_caller.cfg` (PHP: commits in `close()`) | 2,410 |
+| `BulkWriter_background_python.cfg` (a repeated document goes to the next batch) | 4,250,702 |
+| `BulkWriter_background_ruby.cfg` (a repeated document raises until the writer flushes) | 51,102 |
+| `BulkWriter_caller.cfg` (PHP: commits in `close()`) | 3,540 |
 
 `TraceLazyRead.tla` and `TraceBulkWriter.tla` extend the models for trace validation. Every model
 step a package can be seen to take (a span starting or ending, a write, the scenario finishing)
@@ -80,6 +80,10 @@ trace validation of its own.
   on a worker thread after the request finished. This is allowed (I8 asks for a parent or a link,
   not for an open parent), and `ParentStillOpenAtStart` in `BulkWriter.tla` is kept, unchecked, to
   show it: add it to a background configuration and TLC prints how it happens.
+- Batches may be committed out of order. Python's default `SendMode.parallel` cuts batches in
+  order but hands each to an executor, so two writes to one document, which always land in
+  different batches, can reach Firestore in either order. A run with 50 random scenarios recorded
+  this; the model allowed only in-order commits until then.
 - Trace validation checks the fake clients the runners use. It found one place where a fake
   differed from the real client: the Ruby fake put two writes to one document in a batch, which
   google-cloud-firestore refuses until the writer flushes. The fake now matches the real gem.
