@@ -1,0 +1,7 @@
+file_format: '1.0'
+instrumentation/development:
+  php:
+    firestore:
+      rpc_spans: event
+      record_document_paths: true
+      peer_service: firestore-main

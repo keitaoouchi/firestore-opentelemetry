@@ -1,0 +1,5 @@
+file_format: '1.0'
+instrumentation/development:
+  php:
+    firestore:
+      enabled: false

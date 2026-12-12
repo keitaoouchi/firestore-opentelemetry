@@ -8,6 +8,12 @@
       matchDepNames: ["google-cloud-firestore"],
       labels: ["upstream"],
     },
+    {
+      description: "php/ is a library: keep its ranges (e.g. ^2.0) open instead of pinning them. CI tests the lowest and the highest they allow.",
+      matchManagers: ["composer"],
+      matchFileNames: ["php/composer.json"],
+      rangeStrategy: "widen",
+    },
   ],
   customManagers: [
     {

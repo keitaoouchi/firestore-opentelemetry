@@ -1,0 +1,52 @@
+{
+    "name": "keitaoouchi/firestore-opentelemetry",
+    "description": "OpenTelemetry auto-instrumentation for the Google Cloud Firestore PHP client",
+    "keywords": ["opentelemetry", "otel", "tracing", "instrumentation", "firestore", "google-cloud"],
+    "type": "library",
+    "license": "Apache-2.0",
+    "homepage": "https://github.com/keitaoouchi/firestore-opentelemetry/tree/main/php",
+    "require": {
+        "php": "^8.2",
+        "ext-opentelemetry": "*",
+        "google/cloud-firestore": "^2.0",
+        "google/gax": "^1.39",
+        "open-telemetry/api": "^1.10",
+        "open-telemetry/sem-conv": "^1.38",
+        "tbachert/spi": "^1.0.5"
+    },
+    "require-dev": {
+        "open-telemetry/sdk": "^1.10",
+        "open-telemetry/sdk-configuration": "^0.12",
+        "phpstan/phpstan": "^2.1",
+        "phpunit/phpunit": "^11.5",
+        "symfony/yaml": "^6.4 || ^7.0"
+    },
+    "suggest": {
+        "ext-grpc": "Required by google/cloud-firestore; only the integration tests here need it."
+    },
+    "autoload": {
+        "psr-4": {
+            "OpenTelemetry\\Contrib\\Instrumentation\\Firestore\\": "src/"
+        },
+        "files": [
+            "_register.php"
+        ]
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "OpenTelemetry\\Tests\\Contrib\\Instrumentation\\Firestore\\": "tests/"
+        }
+    },
+    "extra": {
+        "spi-config": {
+            "autoload-files": true
+        }
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "php-http/discovery": false,
+            "tbachert/spi": true
+        }
+    }
+}
