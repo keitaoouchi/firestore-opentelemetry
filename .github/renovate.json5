@@ -4,7 +4,7 @@
   packageRules: [
     {
       description: "Only the newest version in Appraisals moves; the oldest is the supported minimum and changes by hand.",
-      matchFileNames: ["Appraisals"],
+      matchFileNames: ["ruby/Appraisals"],
       matchDepNames: ["google-cloud-firestore"],
       labels: ["upstream"],
     },

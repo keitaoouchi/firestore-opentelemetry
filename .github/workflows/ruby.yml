@@ -1,9 +1,11 @@
-name: CI
+name: Ruby
 
 on:
   push:
     branches: [main]
+    paths: ["ruby/**", ".github/workflows/ruby.yml"]
   pull_request:
+    paths: ["ruby/**", ".github/workflows/ruby.yml"]
   workflow_dispatch:
   # Nightly, to catch breakage from new google-cloud-firestore releases even when no PR is open.
   schedule:
@@ -11,6 +13,10 @@ on:
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    working-directory: ruby
 
 jobs:
   test:
@@ -26,6 +32,7 @@ jobs:
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
+          working-directory: ruby
 
       - name: Unit tests (fake Firestore)
         run: bundle exec rake test
