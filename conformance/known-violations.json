@@ -1,12 +1,4 @@
 {
-  "python": {
-    "errors": [
-      "I7"
-    ],
-    "transaction-shapes": [
-      "I7"
-    ]
-  },
   "ruby": {
     "errors": [
       "I7"
