@@ -6,14 +6,14 @@ namespace OpenTelemetry\Tests\Contrib\Instrumentation\Firestore\Unit;
 
 use Nevay\SPI\ServiceLoader;
 use OpenTelemetry\API\Configuration\ConfigEnv\EnvComponentLoader;
-use OpenTelemetry\API\Instrumentation\AutoInstrumentation\Instrumentation;
-use OpenTelemetry\Contrib\Instrumentation\Firestore\FirestoreInstrumentation;
-use OpenTelemetry\SDK\Common\Configuration\EnvComponentLoaderRegistry;
 use OpenTelemetry\API\Configuration\Context;
+use OpenTelemetry\API\Instrumentation\AutoInstrumentation\Instrumentation;
 use OpenTelemetry\Config\SDK\Configuration;
 use OpenTelemetry\Contrib\Instrumentation\Firestore\Configuration\FirestoreEnvLoader;
 use OpenTelemetry\Contrib\Instrumentation\Firestore\FirestoreConfiguration;
+use OpenTelemetry\Contrib\Instrumentation\Firestore\FirestoreInstrumentation;
 use OpenTelemetry\Contrib\Instrumentation\Firestore\RpcSpans;
+use OpenTelemetry\SDK\Common\Configuration\EnvComponentLoaderRegistry;
 use OpenTelemetry\SDK\Common\Configuration\EnvResolver;
 use PHPUnit\Framework\TestCase;
 
@@ -90,7 +90,7 @@ final class ConfigurationTest extends TestCase
 
     public function test_the_sdk_finds_the_instrumentation_and_its_env_loader(): void
     {
-        $classes = static fn (string $service) => array_map(static fn (object $o) => $o::class, iterator_to_array(ServiceLoader::load($service), false));
+        $classes = static fn(string $service) => array_map(static fn(object $o) => $o::class, iterator_to_array(ServiceLoader::load($service), false));
 
         self::assertContains(FirestoreInstrumentation::class, $classes(Instrumentation::class));
         self::assertContains(FirestoreEnvLoader::class, $classes(EnvComponentLoader::class));

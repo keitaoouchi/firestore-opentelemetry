@@ -27,9 +27,7 @@ final class LazySpan
     /**
      * @param Closure(): SpanInterface $start
      */
-    public function __construct(private readonly Closure $start)
-    {
-    }
+    public function __construct(private readonly Closure $start) {}
 
     /**
      * Runs one step of the iteration inside the span.
@@ -45,6 +43,7 @@ final class LazySpan
         }
         $this->span ??= ($this->start)();
         $scope = $this->span->storeInContext(Context::getCurrent())->activate();
+
         try {
             return $step();
         } catch (Throwable $e) {

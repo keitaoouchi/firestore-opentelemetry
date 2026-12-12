@@ -22,8 +22,7 @@ final class RpcTracker
         private readonly SpanInterface $span,
         private readonly string $rpc,
         private readonly bool $events,
-    ) {
-    }
+    ) {}
 
     /** The RPC has its own span, from the call until the response or the end of the stream. */
     public static function span(SpanInterface $span, string $rpc): self

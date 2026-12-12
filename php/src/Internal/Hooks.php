@@ -128,7 +128,7 @@ final class Hooks
 
                 return new TracedItemIterator(
                     $result,
-                    new LazySpan(static fn (): SpanInterface => $recorder->startOperation($name, $attributes)),
+                    new LazySpan(static fn(): SpanInterface => $recorder->startOperation($name, $attributes)),
                 );
             },
         );
@@ -150,7 +150,7 @@ final class Hooks
                 $host = is_string($endpoint) ? $endpoint : Target::DEFAULT_HOST;
                 Target::rememberHost($client, $host);
                 $client->prependMiddleware(
-                    static fn (callable $next): MiddlewareInterface => new RpcMiddleware($next, $host),
+                    static fn(callable $next): MiddlewareInterface => new RpcMiddleware($next, $host),
                 );
             },
         );

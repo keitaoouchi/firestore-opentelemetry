@@ -27,8 +27,7 @@ final class Traced
         public readonly ?string $inTransaction = null,
         public readonly int $options = 0,
         public readonly bool $docCount = false,
-    ) {
-    }
+    ) {}
 
     /**
      * @param array<mixed> $params

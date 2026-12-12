@@ -121,7 +121,7 @@ final class EmulatorTest extends TestCase
     private function allowBatchWrites(): void
     {
         $gapic = Peek::property($this->db, 'gapicClient');
-        $gapic->addMiddleware(static fn (callable $next) => new class ($next) implements MiddlewareInterface {
+        $gapic->addMiddleware(static fn(callable $next) => new class ($next) implements MiddlewareInterface {
             /** @var callable */
             private $next;
 

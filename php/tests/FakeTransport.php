@@ -109,9 +109,7 @@ final class FakeTransport implements TransportInterface
         throw new \LogicException('not used');
     }
 
-    public function close()
-    {
-    }
+    public function close() {}
 
     /** @return Message|list<Message>|ApiException */
     private function respond(Call $call): Message|array|ApiException
@@ -126,7 +124,7 @@ final class FakeTransport implements TransportInterface
 
     private function defaultCommit(CommitRequest $request): CommitResponse
     {
-        $results = array_map(static fn () => (new WriteResult())->setUpdateTime(new Timestamp()), iterator_to_array($request->getWrites()));
+        $results = array_map(static fn() => (new WriteResult())->setUpdateTime(new Timestamp()), iterator_to_array($request->getWrites()));
 
         return (new CommitResponse())->setWriteResults($results)->setCommitTime(new Timestamp());
     }
@@ -136,8 +134,8 @@ final class FakeTransport implements TransportInterface
         $writes = iterator_to_array($request->getWrites());
 
         return (new BatchWriteResponse())
-            ->setWriteResults(array_map(static fn () => (new WriteResult())->setUpdateTime(new Timestamp()), $writes))
-            ->setStatus(array_map(static fn () => (new Status())->setCode(Code::OK), $writes));
+            ->setWriteResults(array_map(static fn() => (new WriteResult())->setUpdateTime(new Timestamp()), $writes))
+            ->setStatus(array_map(static fn() => (new Status())->setCode(Code::OK), $writes));
     }
 
     private function defaultBeginTransaction(): BeginTransactionResponse
@@ -154,7 +152,7 @@ final class FakeTransport implements TransportInterface
     private function defaultBatchGetDocuments(BatchGetDocumentsRequest $request): array
     {
         return array_map(
-            static fn (string $name) => (new BatchGetDocumentsResponse())
+            static fn(string $name) => (new BatchGetDocumentsResponse())
                 ->setFound(self::document(substr($name, strlen(self::DATABASE . '/documents/')), ['n' => 1]))
                 ->setReadTime(new Timestamp()),
             iterator_to_array($request->getDocuments()),

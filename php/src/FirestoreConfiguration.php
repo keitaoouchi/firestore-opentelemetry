@@ -21,6 +21,5 @@ final class FirestoreConfiguration implements InstrumentationConfiguration
         public readonly bool $recordDocumentPaths = false,
         /** Value for the peer.service attribute. */
         public readonly ?string $peerService = null,
-    ) {
-    }
+    ) {}
 }

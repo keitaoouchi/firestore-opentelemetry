@@ -27,8 +27,7 @@ final class Target
         public readonly ?string $project,
         public readonly ?string $database,
         public readonly ?string $host,
-    ) {
-    }
+    ) {}
 
     /** Remembers the endpoint a generated client was created with. */
     public static function rememberHost(GapicClient $client, string $host): void

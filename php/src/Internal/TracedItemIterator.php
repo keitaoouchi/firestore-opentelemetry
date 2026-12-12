@@ -44,13 +44,13 @@ final class TracedItemIterator extends ItemIterator
     #[\ReturnTypeWillChange]
     public function rewind()
     {
-        return $this->span->step(fn () => $this->inner->rewind());
+        return $this->span->step(fn() => $this->inner->rewind());
     }
 
     #[\Override]
     public function current(): mixed
     {
-        return $this->span->step(fn () => $this->inner->current());
+        return $this->span->step(fn() => $this->inner->current());
     }
 
     #[\Override]
@@ -63,13 +63,13 @@ final class TracedItemIterator extends ItemIterator
     #[\ReturnTypeWillChange]
     public function next()
     {
-        return $this->span->step(fn () => $this->inner->next());
+        return $this->span->step(fn() => $this->inner->next());
     }
 
     #[\Override]
     public function valid(): bool
     {
-        $valid = $this->span->step(fn () => $this->inner->valid());
+        $valid = $this->span->step(fn() => $this->inner->valid());
         if (!$valid) {
             $this->span->end();
         }
