@@ -44,6 +44,13 @@ write batch) is skipped for that language.
 
 Runners and scenarios are test code; a mistake there shows up as a failing or skipped scenario.
 
+## Models
+
+[models/](models/README.md) states two of the hardest parts of the promise, lazy reads and
+BulkWriter batches, as TLA+ state machines. TLC checks every order of events the models allow,
+and `models/trace_check.py` checks that the spans each package records in these scenarios are one
+of those orders.
+
 ## Scenario format
 
 A scenario is a list of steps. Steps nest inside `app_span`, which runs them inside a span the
@@ -84,4 +91,6 @@ application opens.
   because the span has already ended.
 - `foreign` marks spans opened by the scenario rather than by the instrumentation.
 - `before` and `after` are the current span when the step starts and ends.
-- `bulk` steps add `writes` (the current span at each write) and, in PHP, `batch_thread: "caller"`.
+- `bulk` steps add `writes` (for each write, the span current at the time, the document path, and
+  `at`, a tick of the shared counter taken just before the write) and, in PHP,
+  `batch_thread: "caller"`.

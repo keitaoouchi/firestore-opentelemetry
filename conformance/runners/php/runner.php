@@ -338,9 +338,10 @@ final class Runner
         $record['batch_thread'] = 'caller';
         foreach ($writes as $write) {
             $record['writes'][] = $this->appSpan($write['app_span'] ?? null, function () use ($writer, $write): array {
+                $observed = ['current' => self::current(), 'path' => $write['path'], 'at' => $this->clock->tick()];
                 $writer->set($this->db->document($write['path']), ['n' => 1]);
 
-                return ['current' => self::current()];
+                return $observed;
             });
         }
         $writer->close();

@@ -13,6 +13,8 @@ module Google
     module Firestore
       VERSION = '3.3.0'
 
+      class BulkWriterError < Google::Cloud::Error; end
+
       class Service
         attr_reader :project, :database, :host
 
@@ -312,11 +314,18 @@ module Google
       # The real BulkWriter hands operations to a scheduler that commits them in
       # batches on Concurrent::ThreadPoolExecutor threads. Here a plain Thread
       # plays that role; what matters is that the commit runs on another thread.
+      #
+      # Like the real one, it refuses a second write to a document until the
+      # next flush (BatchWrite takes at most one write per document), and
+      # commits at most MAX_BATCH_SIZE writes per batch.
       class BulkWriter
+        MAX_BATCH_SIZE = 20
+
         def initialize(client, service)
           @client = client
           @service = service
           @operations = []
+          @doc_paths = Set.new
         end
 
         def set(doc, data, merge: nil) = enqueue([:set, doc, data])
@@ -324,14 +333,22 @@ module Google
 
         def flush
           operations = @operations.shift(@operations.size)
-          Thread.new { BulkCommitBatch.new(@service, operations).commit }.join
+          operations.each_slice(MAX_BATCH_SIZE) do |batch|
+            Thread.new { BulkCommitBatch.new(@service, batch).commit }.join
+          end
+          @doc_paths.clear
         end
 
         def close = flush
 
         private
 
-        def enqueue(write) = @operations << BulkWriterOperation.new(write, 10)
+        def enqueue(write)
+          path = write[1].respond_to?(:path) ? write[1].path : write[1].to_s
+          raise BulkWriterError, 'Already contains mutations for this document' unless @doc_paths.add?(path)
+
+          @operations << BulkWriterOperation.new(write, 10)
+        end
       end
 
       class BulkWriterOperation

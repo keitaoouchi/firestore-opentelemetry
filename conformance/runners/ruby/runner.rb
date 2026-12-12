@@ -222,8 +222,9 @@ class Runner
     writer = @db.bulk_writer
     record[:writes] = writes.map do |write|
       app_span(write['app_span']) do
+        observed = { current: current, path: write['path'], at: @clock.tick }
         writer.set(write['path'], data)
-        { current: current }
+        observed
       end
     end
     writer.close

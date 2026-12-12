@@ -258,7 +258,7 @@ class Runner:
         observed = []
         for write in writes:
             with self.app_span(write.get("app_span")):
-                observed.append({"current": _current()})
+                observed.append({"current": _current(), "path": write["path"], "at": self.clock.tick()})
                 writer.set(self.db.document(write["path"]), {"n": 1})
         writer.close()
         record["writes"] = observed
