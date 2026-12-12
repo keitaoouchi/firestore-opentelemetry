@@ -20,6 +20,6 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'opentelemetry-api', '~> 1.4'
   spec.add_dependency 'opentelemetry-instrumentation-base', '~> 0.23'
 
-  spec.metadata['source_code_uri'] = spec.homepage
+  spec.metadata['source_code_uri'] = "#{spec.homepage}/tree/main/ruby"
   spec.metadata['rubygems_mfa_required'] = 'true'
 end
