@@ -1,58 +1,48 @@
 name: TLA+ tools
 description: >-
-  Provides tla2tools.jar (TLC) with a pinned digest and sets TLA2TOOLS_JAR to
-  its path.
+  Downloads tla2tools.jar (TLC) from this repository's own release, checks its
+  digest, and sets TLA2TOOLS_JAR to its path.
 
-# Why a cache, and not just a download:
+# Where the jar comes from
 #
-# The models need TLC 1.8 (the trace checks use POSTCONDITION, which 1.7.4
-# does not have), and upstream has no immutable 1.8 release. The v1.8.0 tag is
-# a rolling pre-release: it is moved to the latest master commit and the jar is
-# rebuilt, so the bytes behind the same URL change every few days.
+#   Upstream build: tlaplus/tlaplus@3ebc60cede06482dd9cd5e5718c759a0d95cea3d
+#                   (Build-TimeStamp 2026-12-12T19:48:19Z), as published on
+#                   https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0
+#   SHA-256:        60f4f0a3d591b159868005c3a00c76859b4cd709a8a7817a414b6e9380f0875f
+#   Hosted at:      the "tools/tla2tools-3ebc60c" release of this repository
+#   License:        MIT (https://github.com/tlaplus/tlaplus/blob/master/LICENSE)
 #
-# So the digest below pins one particular build. Once a build with that digest
-# has been downloaded, it is kept in the Actions cache under a key made of the
-# digest, and later runs use that copy whatever upstream has published since.
-# The nightly run keeps the cache from being evicted.
+# Why it is hosted here
 #
-# The digest is checked after a cache hit too, so the cache can make a run
-# faster but never change which jar it runs.
+# The models need TLC 1.8: the trace checks use POSTCONDITION, which the last
+# stable release (1.7.4) does not have. Upstream has no immutable 1.8 release.
+# Its v1.8.0 tag is a rolling pre-release that moves to the latest master
+# commit, and the jar behind the same URL is rebuilt every few days. A digest
+# pinned against that URL breaks CI each time upstream rebuilds, so the build
+# that was checked against these models is kept as a release asset here, where
+# nothing replaces it.
 #
-# When the cache is gone and upstream has moved on, the check fails. To move to
-# the current build: download the jar, run both scripts in conformance/models/
-# with it, and put its SHA-256 and the X-Git-Revision from its
-# META-INF/MANIFEST.MF below.
+# How to move to a newer build
+#
+# 1. Download https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+#    and read X-Git-Revision from its META-INF/MANIFEST.MF.
+# 2. Run both scripts in conformance/models/ with it (see the README there).
+# 3. Create a release in this repository with the tag
+#    tools/tla2tools-<first 7 characters of the revision>, not marked as the
+#    latest release, and attach the jar as tla2tools.jar.
+# 4. Update TAG and SHA256 below, and the "Where the jar comes from" block.
 
 runs:
   using: composite
   steps:
-    - name: Restore tla2tools.jar
-      id: cache
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      with:
-        path: ${{ runner.temp }}/tla2tools
-        # Must be the same digest as SHA256 below.
-        key: tla2tools-60f4f0a3d591b159868005c3a00c76859b4cd709a8a7817a414b6e9380f0875f
-
     # GitHub's Ubuntu runners ship a JDK, so there is no setup-java step.
-    - name: Download and verify tla2tools.jar
+    - name: Download tla2tools.jar
       shell: bash
       env:
-        # Built from tlaplus/tlaplus@3ebc60cede06482dd9cd5e5718c759a0d95cea3d (2026-12-12).
-        URL: https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+        TAG: tools/tla2tools-3ebc60c
         SHA256: 60f4f0a3d591b159868005c3a00c76859b4cd709a8a7817a414b6e9380f0875f
-        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
       run: |
-        dir="$RUNNER_TEMP/tla2tools"
-        jar="$dir/tla2tools.jar"
-        mkdir -p "$dir"
-        if [ "$CACHE_HIT" != "true" ]; then
-          curl -fsSL --retry 3 -o "$jar" "$URL"
-        fi
-        if ! echo "$SHA256  $jar" | sha256sum --check --quiet; then
-          rev=$(unzip -p "$jar" META-INF/MANIFEST.MF | sed -n 's/^X-Git-Revision: //p' | tr -d '\r')
-          echo "::error title=tla2tools.jar changed upstream::The jar at $URL is now a different build (revision ${rev:-unknown}, sha256 $(sha256sum "$jar" | cut -d' ' -f1)). See .github/actions/tla2tools/action.yml for how to move to it."
-          rm -f "$jar"
-          exit 1
-        fi
+        jar="$RUNNER_TEMP/tla2tools.jar"
+        curl -fsSL --retry 3 -o "$jar" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/tla2tools.jar"
+        echo "$SHA256  $jar" | sha256sum --check
         echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
