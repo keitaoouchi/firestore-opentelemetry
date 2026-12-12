@@ -69,6 +69,7 @@ final class FakeTransport implements TransportInterface
         return ApiException::createFromStdClass($status);
     }
 
+    /** @param array<string, int> $fields */
     public static function document(string $path, array $fields = []): Document
     {
         $values = [];
@@ -117,7 +118,18 @@ final class FakeTransport implements TransportInterface
         $rpc = substr($call->getMethod(), strrpos($call->getMethod(), '/') + 1);
         $this->calls[] = $rpc;
         $request = $call->getMessage();
-        $handler = $this->handlers[$rpc] ?? Closure::fromCallable([$this, 'default' . $rpc]);
+        $handler = $this->handlers[$rpc] ?? match ($rpc) {
+            'BatchGetDocuments' => $this->defaultBatchGetDocuments(...),
+            'BatchWrite' => $this->defaultBatchWrite(...),
+            'BeginTransaction' => $this->defaultBeginTransaction(...),
+            'Commit' => $this->defaultCommit(...),
+            'ListCollectionIds' => $this->defaultListCollectionIds(...),
+            'ListDocuments' => $this->defaultListDocuments(...),
+            'Rollback' => $this->defaultRollback(...),
+            'RunAggregationQuery' => $this->defaultRunAggregationQuery(...),
+            'RunQuery' => $this->defaultRunQuery(...),
+            default => throw new \LogicException("no fake response for $rpc"),
+        };
 
         return $handler($request);
     }

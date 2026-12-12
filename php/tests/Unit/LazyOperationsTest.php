@@ -15,6 +15,7 @@ final class LazyOperationsTest extends TestCase
     public function test_list_documents_traces_the_iteration(): void
     {
         $documents = $this->client()->collection('cities')->listDocuments();
+        // @phpstan-ignore staticMethod.alreadyNarrowedType (checks at runtime that the hook keeps the declared return type)
         self::assertInstanceOf(ItemIterator::class, $documents);
         self::assertSame([], $this->names(), 'nothing runs until the results are read');
 

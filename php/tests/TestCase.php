@@ -25,6 +25,7 @@ use PHPUnit\Framework\TestCase as PHPUnitTestCase;
  */
 abstract class TestCase extends PHPUnitTestCase
 {
+    /** @var ArrayObject<int, ImmutableSpan> */
     protected ArrayObject $spans;
     protected TracerProvider $tracerProvider;
     protected FakeTransport $transport;

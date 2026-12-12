@@ -90,10 +90,19 @@ final class ConfigurationTest extends TestCase
 
     public function test_the_sdk_finds_the_instrumentation_and_its_env_loader(): void
     {
-        $classes = static fn(string $service) => array_map(static fn(object $o) => $o::class, iterator_to_array(ServiceLoader::load($service), false));
+        self::assertContains(FirestoreInstrumentation::class, self::providers(Instrumentation::class));
+        self::assertContains(FirestoreEnvLoader::class, self::providers(EnvComponentLoader::class));
+    }
 
-        self::assertContains(FirestoreInstrumentation::class, $classes(Instrumentation::class));
-        self::assertContains(FirestoreEnvLoader::class, $classes(EnvComponentLoader::class));
+    /**
+     * The classes the SPI service loader registers for a service interface.
+     *
+     * @param class-string $service
+     * @return list<class-string>
+     */
+    private static function providers(string $service): array
+    {
+        return array_map(static fn(object $o) => $o::class, iterator_to_array(ServiceLoader::load($service), false));
     }
 
     private function fromEnv(): FirestoreConfiguration

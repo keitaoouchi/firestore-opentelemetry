@@ -130,6 +130,7 @@ final class EmulatorTest extends TestCase
                 $this->next = $next;
             }
 
+            /** @param array<string, mixed> $options */
             public function __invoke(Call $call, array $options)
             {
                 $options['headers']['authorization'] = ['Bearer owner'];
