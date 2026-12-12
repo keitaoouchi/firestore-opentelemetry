@@ -46,8 +46,6 @@ def test_every_wrapped_rpc_exists(rpc, target):
         ("async_query", "AsyncQuery"),
         ("aggregation", "AggregationQuery"),
         ("async_aggregation", "AsyncAggregationQuery"),
-        ("vector_query", "VectorQuery"),
-        ("async_vector_query", "AsyncVectorQuery"),
     ],
 )
 def test_get_is_built_on_stream(module, owner):
@@ -70,21 +68,6 @@ def test_partition_queries_are_generators():
 
     assert inspect.isgeneratorfunction(CollectionGroup.get_partitions)
     assert inspect.isasyncgenfunction(AsyncCollectionGroup.get_partitions)
-
-
-def test_pipelines_send_their_rpc_from_the_stream():
-    """execute() and stream() must both iterate a PipelineStream to be traced."""
-    op = next(op for op in OPERATIONS if op.span_name == "Pipeline.Execute")
-    _require(op)
-    from google.cloud.firestore_v1 import async_pipeline, pipeline, pipeline_result
-
-    assert inspect.isgeneratorfunction(pipeline_result.PipelineStream.__iter__)
-    assert inspect.isasyncgenfunction(pipeline_result.AsyncPipelineStream.__aiter__)
-    for cls, stream in ((pipeline.Pipeline, "PipelineStream("), (async_pipeline.AsyncPipeline, "AsyncPipelineStream(")):
-        assert stream in inspect.getsource(cls.execute)
-        assert stream in inspect.getsource(cls.stream)
-    source = inspect.getsource(pipeline_result._PipelineResultContainer.__init__)
-    assert "self._client" in source and "= pipeline._client" in source
 
 
 def test_client_settings_used_for_attributes():

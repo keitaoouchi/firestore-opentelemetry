@@ -17,7 +17,6 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry import trace
 from opentelemetry.instrumentation import firestore as fs
 from opentelemetry.instrumentation.firestore import FirestoreInstrumentor
-from opentelemetry.instrumentation.firestore._patches import _firestore_version
 
 pytestmark = pytest.mark.skipif(not os.environ.get("FIRESTORE_EMULATOR_HOST"), reason="needs the Firestore emulator")
 
@@ -155,14 +154,8 @@ def test_bulk_writer_batches_keep_their_parent(exporter, collection_id):
     assert {c.parent.span_id for c in commits} == {parent.get_span_context().span_id}
 
 
-def _nearest(collection):
+def test_vector_queries_get_rpc_spans_only(exporter, collection_id):
     from google.cloud.firestore_v1.base_vector_query import DistanceMeasure
-    from google.cloud.firestore_v1.vector import Vector
-
-    return collection.find_nearest("at", Vector([0.0, 0.0]), distance_measure=DistanceMeasure.EUCLIDEAN, limit=1)
-
-
-def test_vector_queries(exporter, collection_id):
     from google.cloud.firestore_v1.vector import Vector
 
     db = firestore.Client(project=PROJECT)
@@ -171,59 +164,7 @@ def test_vector_queries(exporter, collection_id):
     places.document("far").set({"at": Vector([9.0, 9.0])})
     exporter.clear()
 
-    assert [d.id for d in _nearest(places).get()] == ["near"]
+    nearest = places.find_nearest("at", Vector([0.0, 0.0]), distance_measure=DistanceMeasure.EUCLIDEAN, limit=1)
+    assert [d.id for d in nearest.get()] == ["near"]
 
-    assert tree(exporter) == ["- > VectorQuery.Get", "VectorQuery.Get > RunQuery"]
-    (get,) = [s for s in exporter.get_finished_spans() if s.name == "VectorQuery.Get"]
-    assert get.attributes["gcp.firestore.doc_count"] == 1
-
-
-async def test_async_vector_queries(exporter, collection_id):
-    from google.cloud.firestore_v1.vector import Vector
-
-    db = firestore.AsyncClient(project=PROJECT)
-    places = db.collection(collection_id)
-    await places.document("near").set({"at": Vector([1.0, 1.0])})
-    exporter.clear()
-
-    assert [d.id for d in await _nearest(places).get()] == ["near"]
-    assert [d.id async for d in _nearest(places).stream()] == ["near"]
-
-    assert tree(exporter) == ["- > VectorQuery.Get", "VectorQuery.Get > RunQuery"] * 2
-
-
-# Pipelines need an Enterprise edition database. The emulator serves one with
-# --database-edition=enterprise, which CI runs as a second emulator.
-enterprise = pytest.mark.skipif(
-    not os.environ.get("FIRESTORE_ENTERPRISE_EMULATOR_HOST") or _firestore_version().release < (2, 23),
-    reason="needs an Enterprise edition emulator and google-cloud-firestore 2.23.0 or later",
-)
-
-
-@pytest.fixture
-def enterprise_host(monkeypatch):
-    monkeypatch.setenv("FIRESTORE_EMULATOR_HOST", os.environ["FIRESTORE_ENTERPRISE_EMULATOR_HOST"])
-
-
-@enterprise
-def test_pipelines(exporter, collection_id, enterprise_host):
-    db = firestore.Client(project=PROJECT)
-    db.collection(collection_id).document("tokyo").set({"pop": 14})
-    exporter.clear()
-
-    assert [r.data() for r in db.pipeline().collection(collection_id).execute()] == [{"pop": 14}]
-    assert len(list(db.pipeline().collection(collection_id).stream())) == 1
-
-    assert tree(exporter) == ["- > Pipeline.Execute", "Pipeline.Execute > ExecutePipeline"] * 2
-
-
-@enterprise
-async def test_async_pipelines(exporter, collection_id, enterprise_host):
-    db = firestore.AsyncClient(project=PROJECT)
-    await db.collection(collection_id).document("tokyo").set({"pop": 14})
-    exporter.clear()
-
-    assert [r.data() for r in await db.pipeline().collection(collection_id).execute()] == [{"pop": 14}]
-    assert len([r async for r in db.pipeline().collection(collection_id).stream()]) == 1
-
-    assert tree(exporter) == ["- > Pipeline.Execute", "Pipeline.Execute > ExecutePipeline"] * 2
+    assert tree(exporter) == ["- > RunQuery"]

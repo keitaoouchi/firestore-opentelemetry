@@ -158,21 +158,10 @@ OPERATIONS: tuple[Traced, ...] = (
     *(Traced(f"{_FS}.bulk_writer", f"{cls}.__init__", "", shape="bulk_capture") for cls in _BULK_OPERATIONS),
     Traced(f"{_FS}.bulk_writer", "BulkWriter._send_batch", "", shape="bulk_handoff"),
     Traced(f"{_FS}.bulk_batch", "BulkWriteBatch.commit", "BulkWriter.Commit", shape="bulk_commit"),
-    # Vector queries are not Query subclasses; they run RunQuery themselves.
-    *_sync_and_async(
-        "vector_query",
-        "VectorQuery",
-        "stream",
-        "VectorQuery.Get",
-        shape="lazy",
-        doc_count=True,
-        in_transaction="Transaction.Get.Query",
-    ),
+    # Only operations that both the Java and Node.js clients name get a span,
+    # so one dashboard covers every language. Vector queries (named by
+    # neither) and pipelines (named by Java only) keep their RPC spans.
     *_sync_and_async("query", "CollectionGroup", "get_partitions", "PartitionQuery", shape="lazy"),
-    # Pipeline.execute and Pipeline.stream both iterate a PipelineStream,
-    # which sends ExecutePipeline when iteration starts.
-    Traced(f"{_FS}.pipeline_result", "PipelineStream.__iter__", "Pipeline.Execute", shape="lazy", since="2.23.0"),
-    Traced(f"{_FS}.pipeline_result", "AsyncPipelineStream.__aiter__", "Pipeline.Execute", shape="lazy", since="2.23.0"),
     Traced(f"{_FS}.transaction", "_Transactional.__call__", "Transaction.Run", shape="transaction"),
     Traced(f"{_FS}.async_transaction", "_AsyncTransactional.__call__", "Transaction.Run", shape="transaction"),
     Traced(f"{_FS}.transaction", "_Transactional._pre_commit", "", shape="transaction_attempt"),
