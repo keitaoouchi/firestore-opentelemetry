@@ -5,6 +5,10 @@ OpenTelemetry auto-instrumentation for [google/cloud-firestore](https://github.c
 > Status: early development. Tested against google/cloud-firestore 2.0.0 and the latest 2.x,
 > with a fake transport, and on the Firestore emulator over gRPC.
 
+> Development happens in the [firestore-opentelemetry](https://github.com/keitaoouchi/firestore-opentelemetry) monorepo, next to the Ruby,
+> Python and PHP packages. Its `php/` directory is mirrored, read-only, to
+> [firestore-opentelemetry-php](https://github.com/keitaoouchi/firestore-opentelemetry-php). Please open issues and pull requests in the monorepo.
+
 It emits two layers of spans, using the same span names and `gcp.firestore.*` attributes
 as the official Java and Node.js clients:
 
@@ -120,7 +124,7 @@ User-supplied attributes take precedence over generated ones.
 | `BatchGetDocuments`, `RunQuery`, `RunAggregationQuery`, `ListDocuments`, `ListCollectionIds`, `BeginTransaction`, `Commit`, `Rollback`, `BatchWrite`, and any other RPC | client | every attempt of every call of the generated `V1\Client\FirestoreClient` |
 
 Which operations get a span, and why, is decided for all languages at once; see
-[Supported operations](../README.md#supported-operations). The PHP client has no public API
+[Supported operations](https://github.com/keitaoouchi/firestore-opentelemetry#supported-operations). The PHP client has no public API
 for partition queries, vector queries or pipelines; calling the generated client directly
 still produces RPC spans.
 

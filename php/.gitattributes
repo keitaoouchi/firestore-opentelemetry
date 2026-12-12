@@ -1,0 +1,9 @@
+# Composer installs a dist archive of the tagged commit of the mirror
+# (keitaoouchi/firestore-opentelemetry-php). Leave out what users don't need.
+/.github                export-ignore
+/tests                  export-ignore
+/.gitattributes         export-ignore
+/.gitignore             export-ignore
+/.php-cs-fixer.dist.php export-ignore
+/phpstan.neon.dist      export-ignore
+/phpunit.xml.dist       export-ignore

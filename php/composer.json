@@ -4,7 +4,11 @@
     "keywords": ["opentelemetry", "otel", "tracing", "instrumentation", "firestore", "google-cloud"],
     "type": "library",
     "license": "Apache-2.0",
-    "homepage": "https://github.com/keitaoouchi/firestore-opentelemetry/tree/main/php",
+    "homepage": "https://github.com/keitaoouchi/firestore-opentelemetry-php",
+    "support": {
+        "issues": "https://github.com/keitaoouchi/firestore-opentelemetry/issues",
+        "source": "https://github.com/keitaoouchi/firestore-opentelemetry-php"
+    },
     "require": {
         "php": "^8.2",
         "ext-opentelemetry": "*",

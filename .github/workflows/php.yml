@@ -1,15 +1,13 @@
 name: PHP
 
+# Called by ci.yml when php/ changes, and every night.
 on:
-  push:
-    branches: [main]
-    paths: ["php/**", ".github/workflows/php.yml"]
-  pull_request:
-    paths: ["php/**", ".github/workflows/php.yml"]
-  workflow_dispatch:
-  # Nightly, to catch breakage from new google/cloud-firestore releases even when no PR is open.
-  schedule:
-    - cron: "0 0 * * *"
+  workflow_call:
+    inputs:
+      latest-only:
+        description: Test only against the newest google/cloud-firestore (the nightly run).
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,13 +20,17 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: "8.4"
           extensions: opentelemetry
           coverage: none
+
+      - uses: ./.github/actions/composer-cache
 
       - name: Install
         run: composer update --no-interaction --ignore-platform-req=ext-grpc
@@ -47,16 +49,23 @@ jobs:
         php: ["8.2", "8.3", "8.4", "8.5"]
         # lowest: the oldest versions composer.json allows, including
         # google/cloud-firestore 2.0.0 and google/gax 1.39.0. highest: today's.
-        dependencies: ["lowest", "highest"]
+        # The nightly run skips lowest, which cannot change overnight.
+        dependencies: ${{ fromJSON(inputs.latest-only && '["highest"]' || '["lowest", "highest"]') }}
     name: unit (${{ matrix.php }}, ${{ matrix.dependencies }})
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: ${{ matrix.php }}
           extensions: opentelemetry
           coverage: none
+
+      - uses: ./.github/actions/composer-cache
+        with:
+          flavor: ${{ matrix.dependencies }}
 
       # The unit tests run on a fake transport, so they need no grpc extension.
       - name: Install
@@ -71,29 +80,22 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: "8.4"
           extensions: opentelemetry, grpc
           coverage: none
 
+      - uses: ./.github/actions/composer-cache
+
       - name: Install
         run: composer update --no-interaction
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Start Firestore emulator
-        run: |
-          npx --yes firebase-tools@latest setup:emulators:firestore
-          nohup java -jar ~/.cache/firebase/emulators/cloud-firestore-emulator-*.jar \
-            --host=127.0.0.1 --port=8086 > emulator.log 2>&1 &
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8086 && exit 0; sleep 1; done
-          cat emulator.log; exit 1
+      - uses: ./.github/actions/firestore-emulator
 
       - name: Integration tests (Firestore emulator over gRPC)
         run: vendor/bin/phpunit --testsuite integration
