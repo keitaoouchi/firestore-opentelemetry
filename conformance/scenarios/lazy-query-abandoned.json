@@ -1,0 +1,14 @@
+{
+  "description": "A lazy query read partly, then dropped, with other work in between (I1, I3).",
+  "seed": ["cities/tokyo", "cities/osaka", "cities/kyoto"],
+  "steps": [
+    {"do": "app_span", "name": "request", "steps": [
+      {"do": "query.open", "path": "cities", "as": "q"},
+      {"do": "read", "handle": "q", "count": 1},
+      {"do": "doc.get", "path": "cities/tokyo"},
+      {"do": "read", "handle": "q", "count": 1},
+      {"do": "drop", "handle": "q"},
+      {"do": "doc.get", "path": "cities/osaka"}
+    ]}
+  ]
+}

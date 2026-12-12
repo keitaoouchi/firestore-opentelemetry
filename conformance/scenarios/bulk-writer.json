@@ -1,0 +1,11 @@
+{
+  "description": "Writes enqueued from three spans, committed in one batch on a background thread (I8).",
+  "steps": [
+    {"do": "bulk", "writes": [
+      {"path": "cities/a", "app_span": "first"},
+      {"path": "cities/b", "app_span": "second"},
+      {"path": "cities/c", "app_span": "first"},
+      {"path": "cities/d"}
+    ]}
+  ]
+}

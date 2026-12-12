@@ -1,0 +1,18 @@
+{
+  "description": "An explicit write batch.",
+  "steps": [
+    {
+      "do": "app_span",
+      "name": "request",
+      "steps": [
+        {
+          "do": "batch.commit",
+          "paths": [
+            "cities/nara",
+            "cities/kobe"
+          ]
+        }
+      ]
+    }
+  ]
+}

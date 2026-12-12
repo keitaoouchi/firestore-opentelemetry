@@ -1,0 +1,9 @@
+{
+  "description": "Spans the application opens while it handles each query result (I4).",
+  "seed": ["cities/tokyo", "cities/osaka"],
+  "steps": [
+    {"do": "app_span", "name": "request", "steps": [
+      {"do": "query.each", "path": "cities", "user_span": "handle-result"}
+    ]}
+  ]
+}

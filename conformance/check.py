@@ -1,0 +1,378 @@
+"""Checks the invariants in invariants.md against what a language runner observed.
+
+A runner executes one scenario against its package's fake Firestore client and
+prints an observation: every span it saw, the current span before and after
+each step, the RPCs the fake received, and each step's result. This module
+judges observations; it knows nothing about any one language.
+
+Usage:
+    python check.py --lang python [--lang ruby ...] [scenario.json ...]
+
+With no scenario files, every file in scenarios/ is checked. The exit status is
+non-zero when an invariant is violated that known-violations.json does not
+list, or when a listed violation no longer occurs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+
+Observation = dict[str, Any]
+Span = dict[str, Any]
+Step = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Violation:
+    invariant: str
+    message: str
+
+    def __str__(self) -> str:
+        return f"{self.invariant}: {self.message}"
+
+
+@dataclass
+class Trace:
+    """An observation, indexed for lookups."""
+
+    obs: Observation
+    spans: dict[str, Span] = field(init=False)
+    steps: list[Step] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.spans = {s["id"]: s for s in self.obs["spans"]}
+        self.steps = list(self.obs["steps"])
+
+    def instrumentation_spans(self) -> list[Span]:
+        return [s for s in self.obs["spans"] if not s["foreign"]]
+
+    def is_rpc(self, span_id: str | None) -> bool:
+        span = self.spans.get(span_id) if span_id else None
+        return bool(span) and not span["foreign"] and span["kind"] == "client"
+
+    def is_operation(self, span_id: str | None) -> bool:
+        span = self.spans.get(span_id) if span_id else None
+        return bool(span) and not span["foreign"] and span["kind"] == "internal"
+
+    def name(self, span_id: str | None) -> str:
+        if span_id is None:
+            return "(none)"
+        span = self.spans.get(span_id)
+        return span["name"] if span else f"(unknown span {span_id})"
+
+    def step_of(self, span: Span) -> Step | None:
+        """The innermost step during which the span started."""
+        found = None
+        for step in self.steps:
+            if step["start"] <= span["start"] <= step["end"]:
+                if found is None or step["start"] >= found["start"]:
+                    found = step
+        return found
+
+    def parent(self, span: Span) -> Span | None:
+        return self.spans.get(span["parent"]) if span["parent"] else None
+
+
+def check(normal: Observation, *, uninstrumented: Observation | None = None,
+          double: Observation | None = None) -> list[Violation]:
+    """Every violation of I1 to I9 in one scenario's observations."""
+    trace = Trace(normal)
+    violations = [
+        *_i1_ends_once(trace),
+        *_i2_parents(trace),
+        *_i3_context_restored(trace),
+        *_i4_user_code(trace),
+        *_i5_one_span_per_call(trace),
+        *_i6_rpc_within_operation(trace),
+        *_i7_errors(trace),
+        *_i8_bulk_writer(trace),
+    ]
+    if double is not None:
+        violations += _i5_double_install(trace, Trace(double))
+    if uninstrumented is not None:
+        violations += _i9_no_behaviour_change(trace, Trace(uninstrumented))
+    return violations
+
+
+def _i1_ends_once(t: Trace) -> Iterator[Violation]:
+    for span in t.instrumentation_spans():
+        if span["end_calls"] != 1:
+            yield Violation("I1", f"{span['name']} ended {span['end_calls']} times")
+
+
+def _i2_parents(t: Trace) -> Iterator[Violation]:
+    for span in t.instrumentation_spans():
+        parent = t.parent(span)
+        if span["kind"] == "client":
+            if parent is not None and t.is_rpc(parent["id"]):
+                yield Violation("I2", f"RPC span {span['name']} has RPC span {parent['name']} as its parent")
+            continue
+        if span["name"] == "BulkWriter.Commit":
+            continue  # I8
+        if parent is not None and not parent["foreign"]:
+            continue  # nested operation
+        step = t.step_of(span)
+        if step is None:
+            yield Violation("I2", f"{span['name']} started outside every step")
+            continue
+        expected = step["before"]
+        if span["parent"] != expected:
+            yield Violation(
+                "I2",
+                f"{span['name']} (step {step['id']} {step['do']}) has parent {t.name(span['parent'])}, "
+                f"expected the span current at the call, {t.name(expected)}",
+            )
+
+
+def _i3_context_restored(t: Trace) -> Iterator[Violation]:
+    for step in t.steps:
+        if step["before"] != step["after"]:
+            yield Violation(
+                "I3",
+                f"step {step['id']} {step['do']} left {t.name(step['after'])} current, "
+                f"expected {t.name(step['before'])}",
+            )
+
+
+def _i4_user_code(t: Trace) -> Iterator[Violation]:
+    for step in t.steps:
+        for user in step.get("user_code", []):
+            current = user["current"]
+            if t.is_rpc(current):
+                yield Violation("I4", f"user code in step {step['id']} {step['do']} runs inside RPC span {t.name(current)}")
+            elif user["form"] == "block":
+                if not t.is_operation(current):
+                    yield Violation(
+                        "I4",
+                        f"block in step {step['id']} {step['do']} runs inside {t.name(current)}, "
+                        "expected the operation span",
+                    )
+            elif current != step["before"]:
+                yield Violation(
+                    "I4",
+                    f"loop body in step {step['id']} {step['do']} runs inside {t.name(current)}, "
+                    f"expected the caller's span {t.name(step['before'])}",
+                )
+
+
+def _i5_one_span_per_call(t: Trace) -> Iterator[Violation]:
+    for span in t.instrumentation_spans():
+        parent = t.parent(span)
+        if parent is not None and not parent["foreign"] and parent["name"] == span["name"]:
+            yield Violation("I5", f"{span['name']} is nested in another {parent['name']}")
+
+
+def _tree(t: Trace) -> list[str]:
+    """The instrumentation spans as indented names, children in start order."""
+    children: dict[str | None, list[Span]] = {}
+    for span in sorted(t.instrumentation_spans(), key=lambda s: s["start"]):
+        parent = span["parent"] if t.spans.get(span["parent"] or "", {}).get("foreign") is False else None
+        children.setdefault(parent, []).append(span)
+    lines: list[str] = []
+
+    def walk(parent: str | None, depth: int) -> None:
+        for span in children.get(parent, []):
+            lines.append("  " * depth + f"{span['name']} ({span['kind']})")
+            walk(span["id"], depth + 1)
+
+    walk(None, 0)
+    return lines
+
+
+def _i5_double_install(t: Trace, double: Trace) -> Iterator[Violation]:
+    once, twice = _tree(t), _tree(double)
+    if once != twice:
+        yield Violation("I5", "enabling the instrumentation twice changes the spans:\n  once:  "
+                        + "\n         ".join(once) + "\n  twice: " + "\n         ".join(twice))
+
+
+def _i6_rpc_within_operation(t: Trace) -> Iterator[Violation]:
+    for span in t.instrumentation_spans():
+        parent = t.parent(span)
+        if span["kind"] != "client" or parent is None or not t.is_operation(parent["id"]):
+            continue
+        if span["end"] is None or parent["end"] is None:
+            continue  # I1 reports it
+        if span["start"] < parent["start"] or span["end"] > parent["end"]:
+            yield Violation("I6", f"{span['name']} does not fall within {parent['name']}")
+
+
+def _i7_errors(t: Trace) -> Iterator[Violation]:
+    for span in t.instrumentation_spans():
+        if span["status"] != "error":
+            continue
+        exceptions = [e for e in span["events"] if e["name"] == "exception"]
+        if len(exceptions) != 1:
+            yield Violation("I7", f"{span['name']} has {len(exceptions)} exception events")
+        error_type = span["attributes"].get("error.type")
+        if error_type is None:
+            yield Violation("I7", f"{span['name']} has no error.type")
+        elif exceptions and error_type != exceptions[0]["attributes"].get("exception.type"):
+            yield Violation(
+                "I7",
+                f"{span['name']} has error.type {error_type!r} but exception.type "
+                f"{exceptions[0]['attributes'].get('exception.type')!r}",
+            )
+    for step in t.steps:
+        if not step.get("error"):
+            continue
+        roots = [
+            s for s in t.instrumentation_spans()
+            if t.step_of(s) is step and not t.is_operation(s["parent"]) and not t.is_rpc(s["parent"])
+        ]
+        for root in roots:
+            if root["status"] != "error":
+                yield Violation("I7", f"{root['name']} did not record the {step['error']['type']} of step {step['id']}")
+            elif root["attributes"].get("error.type") not in (None, step["error"]["type"]):
+                yield Violation(
+                    "I7",
+                    f"{root['name']} has error.type {root['attributes'].get('error.type')!r}, "
+                    f"but the caller received {step['error']['type']!r}",
+                )
+
+
+def _i8_bulk_writer(t: Trace) -> Iterator[Violation]:
+    for step in t.steps:
+        if step["do"] != "bulk":
+            continue
+        enqueued = [w["current"] for w in step["writes"]]
+        batches = [s for s in t.instrumentation_spans() if s["name"] == "BulkWriter.Commit" and t.step_of(s) is step]
+        if not batches:
+            yield Violation("I8", f"step {step['id']} produced no BulkWriter.Commit span")
+            continue
+        # Every batch in these scenarios holds all the writes of its step.
+        for batch in batches:
+            if step.get("batch_thread") == "caller":
+                # Committed synchronously by close() or flush(): I2 applies.
+                if batch["parent"] != step["before"]:
+                    yield Violation(
+                        "I8",
+                        f"BulkWriter.Commit has parent {t.name(batch['parent'])}, "
+                        f"expected {t.name(step['before'])}, current at close()",
+                    )
+                continue
+            if batch["parent"] != enqueued[0]:
+                yield Violation(
+                    "I8",
+                    f"BulkWriter.Commit has parent {t.name(batch['parent'])}, "
+                    f"expected {t.name(enqueued[0])}, current at the first write",
+                )
+            links = batch["links"]
+            if len(links) != len(set(links)):
+                yield Violation("I8", "BulkWriter.Commit links a span more than once")
+            if batch["parent"] in links:
+                yield Violation("I8", "BulkWriter.Commit links its own parent")
+            expected = {s for s in enqueued[1:] if s is not None and s != enqueued[0]}
+            if set(links) != expected:
+                yield Violation(
+                    "I8",
+                    f"BulkWriter.Commit links {sorted(t.name(s) for s in links)}, "
+                    f"expected {sorted(t.name(s) for s in expected)}",
+                )
+
+
+def _i9_no_behaviour_change(t: Trace, plain: Trace) -> Iterator[Violation]:
+    if t.obs["rpcs"] != plain.obs["rpcs"]:
+        yield Violation("I9", f"RPCs differ: {t.obs['rpcs']} with the instrumentation, {plain.obs['rpcs']} without")
+    for a, b in zip(t.steps, plain.steps, strict=True):
+        if a.get("result") != b.get("result"):
+            yield Violation("I9", f"step {a['id']} {a['do']} returns {a.get('result')!r}, {b.get('result')!r} without")
+        if a.get("error") != b.get("error"):
+            yield Violation("I9", f"step {a['id']} {a['do']} raises {a.get('error')!r}, {b.get('error')!r} without")
+
+
+# Running the language runners
+
+RUNNERS: dict[str, dict[str, Any]] = {
+    "python": {
+        "cwd": ROOT / "python",
+        "cmd": [os.environ.get("CONFORMANCE_PYTHON", sys.executable), str(HERE / "runners/python/runner.py")],
+    },
+    "ruby": {
+        "cwd": ROOT / "ruby",
+        "cmd": ["bundle", "exec", "ruby", str(HERE / "runners/ruby/runner.rb")],
+    },
+    "php": {
+        "cwd": ROOT / "php",
+        "cmd": ["php", str(HERE / "runners/php/runner.php")],
+    },
+}
+
+MODES = ("normal", "uninstrumented", "double")
+
+
+def observe(lang: str, scenario: dict[str, Any], mode: str) -> Observation:
+    runner = RUNNERS[lang]
+    proc = subprocess.run(
+        [*runner["cmd"], mode],
+        cwd=runner["cwd"],
+        input=json.dumps(scenario),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"{lang} runner failed ({mode}):\n{proc.stderr}")
+    return json.loads(proc.stdout)
+
+
+def run_scenario(lang: str, scenario: dict[str, Any]) -> list[Violation] | None:
+    """The violations in one scenario, or None when the language cannot run it."""
+    normal = observe(lang, scenario, "normal")
+    if normal.get("unsupported"):
+        return None
+    return check(
+        normal,
+        uninstrumented=observe(lang, scenario, "uninstrumented"),
+        double=observe(lang, scenario, "double"),
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--lang", action="append", choices=sorted(RUNNERS), required=True)
+    parser.add_argument("scenarios", nargs="*", type=Path)
+    args = parser.parse_args(argv)
+
+    files = args.scenarios or sorted((HERE / "scenarios").glob("*.json"))
+    known = json.loads((HERE / "known-violations.json").read_text())
+    failed = False
+    for lang in args.lang:
+        for file in files:
+            scenario = json.loads(file.read_text())
+            name = file.stem
+            violations = run_scenario(lang, scenario)
+            if violations is None:
+                print(f"{lang:6} {name}: skipped (not available in {lang})")
+                continue
+            expected = set(known.get(lang, {}).get(name, []))
+            found = {v.invariant for v in violations}
+            unexpected = [v for v in violations if v.invariant not in expected]
+            fixed = expected - found
+            if unexpected or fixed:
+                failed = True
+                print(f"{lang:6} {name}: FAIL")
+                for v in unexpected:
+                    print(f"         {v}")
+                for inv in sorted(fixed):
+                    print(f"         {inv} no longer violated: remove it from known-violations.json")
+            elif expected:
+                print(f"{lang:6} {name}: ok (known violations: {', '.join(sorted(expected))})")
+            else:
+                print(f"{lang:6} {name}: ok")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
