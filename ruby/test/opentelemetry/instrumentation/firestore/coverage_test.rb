@@ -58,6 +58,14 @@ describe 'instrumented operations' do
       _(spans.map(&:name)).must_equal ['RunAggregationQuery', 'AggregationQuery.Get']
       _(span('AggregationQuery.Get').attributes['db.collection.name']).must_equal 'users'
     end
+
+    it 'extracts db.collection.name when AggregateQuery#query is a StructuredQuery proto (v2.13 shape)' do
+      structured_query = db.col('users').query
+      agg = Google::Cloud::Firestore::AggregateQuery.new('users', db, query: structured_query)
+      agg.get.to_a
+
+      _(span('AggregationQuery.Get').attributes['db.collection.name']).must_equal 'users'
+    end
   end
 
   describe 'partition queries' do
