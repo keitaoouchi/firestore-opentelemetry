@@ -43,6 +43,22 @@ mirrored to a repository of its own, with the package at its root:
 - The mirrors are read-only. Please open issues and pull requests here; a pull request
   opened against a mirror is closed with a pointer to this repository.
 
+## Releasing
+
+Each package is released on its own, by pushing a tag `<directory>/v<version>` on a commit
+of `main`:
+
+1. In a pull request, set the package's version (Ruby and Python; PHP takes it from the tag)
+   and add a section for it to the package's `CHANGELOG.md`.
+2. After the pull request is merged, tag the merge commit, such as
+   `git tag python/v0.2.0 <commit> && git push origin python/v0.2.0`.
+
+The [Release](.github/workflows/release.yml) workflow checks that the tag is on `main` and
+matches the package's version, publishes the Ruby gem to RubyGems.org or the Python package
+to PyPI through trusted publishing (no stored API tokens), and creates a GitHub Release with
+the changelog section. For PHP, the Split workflow pushes the tag to the mirror, and Packagist
+picks it up from there.
+
 ## CI
 
 [CI](.github/workflows/ci.yml) is the one workflow that runs on pushes and pull requests. It
