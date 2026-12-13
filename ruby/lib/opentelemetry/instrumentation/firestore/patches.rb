@@ -57,8 +57,18 @@ module OpenTelemetry
         module Client
           extend Patch
 
-          traces :transaction,           as: 'Transaction.Run', attributes: { 'gcp.firestore.transaction_type' => 'READ_WRITE' }
-          traces :read_only_transaction, as: 'Transaction.Run', attributes: { 'gcp.firestore.transaction_type' => 'READ_ONLY' }
+          traces :transaction,
+                 as: 'Transaction.Run',
+                 attributes: lambda { |*, max_retries: nil, **|
+                   retries = max_retries.is_a?(Integer) ? max_retries : 5
+                   {
+                     'gcp.firestore.transaction_type' => 'READ_WRITE',
+                     'gcp.firestore.attempts_allowed' => retries + 1
+                   }
+                 }
+          traces :read_only_transaction,
+                 as: 'Transaction.Run',
+                 attributes: { 'gcp.firestore.transaction_type' => 'READ_ONLY' }
         end
 
         # Prepended to Google::Cloud::Firestore::Transaction: reads and writes inside a transaction.
@@ -70,7 +80,9 @@ module OpenTelemetry
           document = lambda do |target, *|
             case target
             when ::Google::Cloud::Firestore::DocumentReference then true
-            when String, Symbol then target.to_s.split('/').size.even?
+            when String, Symbol
+              parts = target.to_s.split('/').reject(&:empty?)
+              parts.size.even? && !parts.empty?
             else target.respond_to?(:ref) # DocumentSnapshot
             end
           end
@@ -78,10 +90,12 @@ module OpenTelemetry
           traces :get, :run,
                  as: ->(target, *) { document.call(target) ? 'Transaction.Get.Document' : 'Transaction.Get.Query' },
                  lazy: ->(target, *) { !document.call(target) },
-                 counts: 'gcp.firestore.doc_count'
+                 counts: 'gcp.firestore.doc_count',
+                 target: true,
+                 path: ->(target, *) { document.call(target) }
           traces :get_all, :get_docs, :get_documents, :find,
                  as: 'Transaction.Get.Documents', lazy: true, counts: 'gcp.firestore.doc_count'
-          traces :get_aggregate, as: 'Transaction.Get.AggregationQuery', lazy: true
+          traces :get_aggregate, as: 'Transaction.Get.AggregationQuery', lazy: true, target: true
           traces :commit,        as: 'Transaction.Commit'
           traces :rollback,      as: 'Transaction.Rollback'
         end

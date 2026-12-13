@@ -106,6 +106,7 @@ module Google
           service.get_documents(paths.flatten.map { |p| p.respond_to?(:path) ? p.path : p }).each(&)
         end
         alias get_docs get_all
+        alias get_documents get_all
         alias find get_all
 
         def batch
@@ -144,26 +145,26 @@ module Google
       end
 
       class DocumentReference
-        attr_reader :path, :client
+        attr_reader :document_path, :client
 
         def initialize(path, client)
-          @path = path
+          @document_path = path.to_s.split('/').reject(&:empty?).join('/')
           @client = client
         end
 
-        def document_path = path
-        def get = client.get_all(path).first
+        def path = "projects/#{client.service.project}/databases/#{client.service.database}/documents/#{@document_path}"
+        def get = client.get_all(document_path).first
 
-        def create(data) = client.batch { |b| b.create(path, data) }
+        def create(data) = client.batch { |b| b.create(document_path, data) }
 
         # Same signature as the real gem: a positional Hash plus the merge: keyword.
-        def set(data, merge: nil) = client.batch { |b| b.set(path, data, merge: merge) }
+        def set(data, merge: nil) = client.batch { |b| b.set(document_path, data, merge: merge) }
 
-        def update(data, update_time: nil) = client.batch { |b| b.update(path, data) }
-        def delete(exists: nil, update_time: nil) = client.batch { |b| b.delete(path) }
+        def update(data, update_time: nil) = client.batch { |b| b.update(document_path, data) }
+        def delete(exists: nil, update_time: nil) = client.batch { |b| b.delete(document_path) }
 
         def cols(read_time: nil, &block)
-          cols = client.service.list_collections(path, read_time: read_time)
+          cols = client.service.list_collections(document_path, read_time: read_time)
           cols.each(&block) if block
           cols.each
         end
@@ -186,7 +187,7 @@ module Google
         end
         alias run get
 
-        def aggregate_query = AggregateQuery.new(path, client)
+        def aggregate_query = AggregateQuery.new(path, client, query: self)
 
         # The real Query keeps a StructuredQuery protobuf in #query.
         def query = Struct.new(:from).new([Struct.new(:collection_id).new(path.split('/').last)])
@@ -220,11 +221,12 @@ module Google
       end
 
       class AggregateQuery
-        attr_reader :parent_path, :client
+        attr_reader :parent_path, :client, :query
 
-        def initialize(parent_path, client)
+        def initialize(parent_path, client, query: nil)
           @parent_path = parent_path
           @client = client
+          @query = query
         end
 
         def get(&)
@@ -264,15 +266,18 @@ module Google
         def get_all(*docs, &)
           return enum_for(:get_all, *docs) unless block_given?
 
-          paths = docs.flatten.map { |d| d.respond_to?(:path) ? d.path : d }
+          paths = docs.flatten.map { |d| d.respond_to?(:document_path) ? d.document_path : d }
           service.get_documents(paths, transaction: transaction_or_create).each(&)
         end
         alias get_docs get_all
+        alias get_documents get_all
         alias find get_all
 
         def get(obj, &)
-          obj = client.col(obj) if obj.is_a?(String) && obj.split('/').size.odd?
-          obj = client.doc(obj) if obj.is_a?(String)
+          if obj.is_a?(String) || obj.is_a?(Symbol)
+            parts = obj.to_s.split('/').reject(&:empty?)
+            obj = parts.size.odd? ? client.col(parts.join('/')) : client.doc(parts.join('/'))
+          end
 
           if obj.is_a?(DocumentReference)
             doc = get_all([obj]).first
@@ -344,7 +349,7 @@ module Google
         private
 
         def enqueue(write)
-          path = write[1].respond_to?(:path) ? write[1].path : write[1].to_s
+          path = write[1].respond_to?(:document_path) ? write[1].document_path : write[1].to_s
           raise BulkWriterError, 'Already contains mutations for this document' unless @doc_paths.add?(path)
 
           @operations << BulkWriterOperation.new(write, 10)

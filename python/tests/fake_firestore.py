@@ -104,6 +104,7 @@ class FakeFirestore:
         self.calls: list[str] = []
         self.fail_next: dict[str, BaseException] = {}
         self.rpc_observers: list[Callable[[str], None]] = []
+        self.on_rpc: Callable[[str, bool], None] | None = None
 
         handlers: dict[str, Callable[[Any], Any]] = {
             "batch_get_documents": self._batch_get_documents,
@@ -142,7 +143,10 @@ class FakeFirestore:
         self.calls.append(rpc)
         for observer in self.rpc_observers:
             observer(rpc)
-        if rpc in self.fail_next:
+        failed = rpc in self.fail_next
+        if self.on_rpc is not None:
+            self.on_rpc(rpc, failed)
+        if failed:
             raise self.fail_next.pop(rpc)
 
     def _doc(self, name: str) -> document.Document:

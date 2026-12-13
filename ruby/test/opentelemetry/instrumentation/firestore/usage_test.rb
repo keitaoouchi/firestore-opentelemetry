@@ -50,6 +50,87 @@ describe 'Using firestore-opentelemetry' do
       _(current.uniq).must_equal ['Query.Get']
     end
 
+    it 'runs Enumerator#each and #map blocks inside the caller span, not the operation span' do
+      tracer = OpenTelemetry.tracer_provider.tracer('test')
+      seen = []
+      enum = db.col('users').get
+      tracer.in_span('caller') do
+        enum.each { |_| seen << OpenTelemetry::Trace.current_span.name }
+      end
+      tracer.in_span('caller-map') do
+        db.col('users').get.map { |_| seen << OpenTelemetry::Trace.current_span.name }
+      end
+
+      _(seen).must_equal %w[caller caller caller caller-map caller-map caller-map]
+    end
+
+    it 'parents derived enumerator pulls to the span current at the first read' do
+      tracer = OpenTelemetry.tracer_provider.tracer('test')
+
+      derived = db.col('users').get.with_index
+      tracer.in_span('req-with-index') { derived.next }
+      loop { derived.next }
+
+      mapped = db.col('users').get.map
+      tracer.in_span('req-map') { mapped.next }
+      loop { mapped.next }
+
+      lazy_enum = db.col('users').get.lazy.map { |d| d }
+      tracer.in_span('req-lazy') { lazy_enum.next }
+      loop { lazy_enum.next }
+
+      gets = spans.select { |s| s.name == 'Query.Get' }
+      _(gets.map(&:parent_span_id)).must_equal [
+        span('req-with-index').span_id,
+        span('req-map').span_id,
+        span('req-lazy').span_id
+      ]
+    end
+
+    it 'closes spans LIFO and keeps doc_count when derived or foreign enumerators are garbage collected' do
+      source = db.col('users').get
+      Thread.new do
+        derived = source.with_index
+        derived.next
+      end.join
+      GC.start
+
+      _(spans.map(&:name)).must_equal ['RunQuery', 'Query.Get']
+      _(span('Query.Get').attributes['gcp.firestore.doc_count']).must_equal 1
+
+      EXPORTER.reset
+      Thread.new do
+        inner = db.col('users').get
+        foreign = Enumerator.new { |y| inner.each { |d| y << d } }
+        foreign.next
+      end.join
+      GC.start
+
+      _(spans.map(&:name)).must_equal ['RunQuery', 'Query.Get']
+      _(span('Query.Get').attributes['gcp.firestore.doc_count']).must_equal 1
+    end
+
+    it 'counts peek followed by next once and preserves first-read parenting on dup and clone' do
+      tracer = OpenTelemetry.tracer_provider.tracer('test')
+      enum = db.col('users').get
+      enum.peek
+      enum.next
+      loop { enum.next }
+      _(span('Query.Get').attributes['gcp.firestore.doc_count']).must_equal 3
+
+      EXPORTER.reset
+      base = db.col('users').get
+      dup_enum = base.dup
+      clone_enum = base.clone
+      tracer.in_span('req-dup') { dup_enum.next }
+      tracer.in_span('req-clone') { clone_enum.next }
+      dup_enum.rewind
+      clone_enum.rewind
+
+      gets = spans.select { |s| s.name == 'Query.Get' }
+      _(gets.map(&:parent_span_id)).must_equal [span('req-dup').span_id, span('req-clone').span_id]
+    end
+
     it 'parents a query read with Enumerator#next to the span current at the first read' do
       enum = db.col('users').get
       tracer = OpenTelemetry.tracer_provider.tracer('test')
@@ -95,10 +176,44 @@ describe 'Using firestore-opentelemetry' do
     end
 
     it 'falls back to the default endpoint when no host is configured' do
-      db = Google::Cloud::Firestore::Client.new(Google::Cloud::Firestore::Service.new(host: nil))
-      db.doc('users/alice').get
+      default_db = Google::Cloud::Firestore::Client.new(Google::Cloud::Firestore::Service.new(host: nil))
+      default_db.doc('users/alice').get
 
       _(span('DocumentReference.Get').attributes['gcp.firestore.settings.host']).must_equal 'firestore.googleapis.com:443'
+    end
+
+    it 'normalizes portless custom endpoints to port 443' do
+      custom_db = Google::Cloud::Firestore::Client.new(
+        Google::Cloud::Firestore::Service.new(host: 'custom.firestore.example.com')
+      )
+      custom_db.doc('users/alice').get
+
+      _(span('DocumentReference.Get').attributes['gcp.firestore.settings.host'])
+        .must_equal 'custom.firestore.example.com:443'
+    end
+
+    it 'does not mark spans ERROR for exceptions raised in Enumerator iteration' do
+      _ { db.col('users').get.each_with_index { |_, i| raise 'user boom' if i.zero? } }.must_raise RuntimeError
+
+      _(span('RunQuery').status.code).must_equal OpenTelemetry::Trace::Status::UNSET
+      _(span('Query.Get').status.code).must_equal OpenTelemetry::Trace::Status::UNSET
+      _(span('Query.Get').attributes['gcp.firestore.doc_count']).must_equal 1
+    end
+
+    it 'marks only the operation span ERROR when a direct block raises' do
+      _ { db.col('users').get { raise 'user boom' } }.must_raise RuntimeError
+
+      _(span('RunQuery').status.code).must_equal OpenTelemetry::Trace::Status::UNSET
+      _(span('Query.Get').status.code).must_equal OpenTelemetry::Trace::Status::ERROR
+      _(span('Query.Get').attributes['error.type']).must_equal 'RuntimeError'
+    end
+
+    it 'marks both spans ERROR when the upstream RPC fails during a lazy read' do
+      db.service.fail_next(Google::Cloud::Error.new('UNAVAILABLE'))
+
+      _ { db.col('users').get.to_a }.must_raise Google::Cloud::Error
+      _(span('RunQuery').status.code).must_equal OpenTelemetry::Trace::Status::ERROR
+      _(span('Query.Get').status.code).must_equal OpenTelemetry::Trace::Status::ERROR
     end
 
     it 'records a failed RPC and re-raises the error' do
@@ -151,11 +266,19 @@ describe 'Using firestore-opentelemetry' do
       spans.each { |s| _(s.attributes['app.job']).must_equal 'nightly' }
     end
 
-    it 'lets user attributes override generated ones, as in contrib' do
-      OpenTelemetry::Instrumentation::Firestore.with_attributes('peer.service' => 'override') do
+    it 'lets user attributes override generated ones, including db.operation.name and db.collection.name' do
+      OpenTelemetry::Instrumentation::Firestore.with_attributes(
+        'peer.service' => 'override',
+        'db.operation.name' => 'custom.op',
+        'db.collection.name' => 'custom.col'
+      ) do
         db.doc('users/alice').get
       end
-      spans.each { |s| _(s.attributes['peer.service']).must_equal 'override' }
+      spans.each do |s|
+        _(s.attributes['peer.service']).must_equal 'override'
+        _(s.attributes['db.operation.name']).must_equal 'custom.op'
+      end
+      _(span('DocumentReference.Get').attributes['db.collection.name']).must_equal 'custom.col'
     end
   end
 
@@ -169,6 +292,15 @@ describe 'Using firestore-opentelemetry' do
         _(spans.map(&:name)).must_equal ['Query.Get']
         _(span('Query.Get').events.map(&:name))
           .must_equal ['Firestore.RunQuery: Start', 'Firestore.RunQuery: Completed']
+      end
+
+      it 'emits Completed on streaming BatchGetDocuments stopped early by DocumentReference#get' do
+        db.doc('users/alice').get
+
+        _(spans.map(&:name)).must_equal ['DocumentReference.Get']
+        events = span('DocumentReference.Get').events
+        _(events.map(&:name)).must_equal ['Firestore.BatchGetDocuments: Start', 'Firestore.BatchGetDocuments: Completed']
+        _(events.last.attributes['gcp.firestore.response_count']).must_equal 1
       end
     end
 

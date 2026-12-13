@@ -28,21 +28,30 @@ module OpenTelemetry
         CURRENT_OPERATION = Context.create_key('firestore-operation')
         private_constant :CURRENT_OPERATION
 
-        def operation(name, receiver:, path: false, attributes: nil)
-          return yield OpenTelemetry::Trace.current_span if current_operation&.receiver.equal?(receiver)
+        def operation(name, receiver:, target: receiver, path: false, attributes: nil, boundary: nil)
+          return yield OpenTelemetry::Trace.current_span, false if current_operation&.receiver.equal?(receiver)
 
-          extra = attributes
-          extra = (extra || {}).merge('gcp.firestore.document_path' => receiver.path) if path && config[:record_document_paths]
+          extra = { 'db.operation.name' => name }
+          collection = collection_name(target)
+          extra['db.collection.name'] = collection if collection
+          extra.merge!(attributes) if attributes
+          if path && config[:record_document_paths]
+            doc_path = document_path_of(target)
+            extra['gcp.firestore.document_path'] = doc_path if doc_path
+          end
           span_attributes = base_attributes(service_of(receiver), extra)
-          span_attributes['db.operation.name'] = name
-          collection = collection_name(receiver)
-          span_attributes['db.collection.name'] = collection if collection
-          in_span(name, attributes: span_attributes, kind: :internal) do |span|
-            Context.with_value(CURRENT_OPERATION, Operation.new(receiver, {})) { yield span }
+          with_managed_span(name, attributes: span_attributes, kind: :internal, boundary: boundary) do |span|
+            Context.with_value(CURRENT_OPERATION, Operation.new(receiver, {})) { yield span, true }
           end
         end
 
         def current_operation = Context.current.value(CURRENT_OPERATION)
+
+        def without_current_operation(&)
+          return yield if current_operation.nil?
+
+          Context.with_value(CURRENT_OPERATION, nil, &)
+        end
 
         # A span for work that runs on a background thread on behalf of writes
         # enqueued from several contexts (BulkWriter batches). The first context
@@ -57,7 +66,7 @@ module OpenTelemetry
                             .uniq(&:span_id)
                             .map { |sc| OpenTelemetry::Trace::Link.new(sc) }
             attributes = base_attributes(service, 'db.operation.name' => name)
-            in_span(name, attributes: attributes, links: links, kind: :internal, &block)
+            with_managed_span(name, attributes: attributes, links: links, kind: :internal, &block)
           end
         end
 
@@ -71,18 +80,23 @@ module OpenTelemetry
         private
 
         def rpc_as_span(name, service:, streaming:, &call)
-          attributes = base_attributes(service)
-          attributes['db.operation.name'] = name
-          return in_span(name, attributes: attributes, kind: :client, &call) unless streaming
+          attributes = base_attributes(service, 'db.operation.name' => name)
+          return with_managed_span(name, attributes: attributes, kind: :client, &call) unless streaming
 
           # A streaming RPC's span lasts until the caller drains the stream or
           # stops iterating early. Each response is handed over in the caller's
-          # context, so the code that consumes it (a block given to Query#get,
-          # say) does not run inside the RPC span.
+          # context, so consumer code (and its errors) does not enter the RPC span.
           Enumerator.new do |yielder|
             caller_context = Context.current
-            in_span(name, attributes: attributes, kind: :client) do
-              yield.each { |response| Context.with_current(caller_context) { yielder << response } }
+            count = 0
+            with_managed_span(name, attributes: attributes, kind: :client, boundary: :rpc) do |span|
+              yield.each do |response|
+                count += 1
+                span.set_attribute('gcp.firestore.response_count', count)
+                LazyRead.yield_from_rpc(caller_context) { yielder.yield(response) }
+              end
+            ensure
+              span.set_attribute('gcp.firestore.response_count', count) if span&.recording?
             end
           end
         end
@@ -93,12 +107,20 @@ module OpenTelemetry
           return yield.tap { span.add_event("Firestore.#{name}: Completed") } unless streaming
 
           Enumerator.new do |yielder|
+            caller_context = Context.current
             count = 0
-            yield.each do |response|
-              count += 1
-              yielder << response
+            rpc_failed = false
+            begin
+              yield.each do |response|
+                count += 1
+                LazyRead.yield_from_rpc(caller_context) { yielder.yield(response) }
+              end
+            rescue Exception => e # rubocop:disable Lint/RescueException -- distinguishes consumer errors from RPC errors
+              rpc_failed = true unless LazyRead.consume_downstream_error?(:rpc, e)
+              raise
+            ensure
+              span.add_event("Firestore.#{name}: Completed", attributes: { 'gcp.firestore.response_count' => count }) unless rpc_failed
             end
-            span.add_event("Firestore.#{name}: Completed", attributes: { 'gcp.firestore.response_count' => count })
           end
         end
 
@@ -109,21 +131,68 @@ module OpenTelemetry
             'gcp.resource.name' => "//firestore.googleapis.com/projects/#{service.project}/databases/#{service.database}",
             'gcp.firestore.settings.project_id' => service.project,
             'gcp.firestore.settings.database_id' => service.database,
-            'gcp.firestore.settings.host' => service.host || DEFAULT_HOST
+            'gcp.firestore.settings.host' => normalize_host(service.host)
           }
           attributes['peer.service'] = config[:peer_service] if config[:peer_service]
           attributes.merge!(extra) if extra
           attributes.merge(Firestore.attributes)
         end
 
+        def normalize_host(host)
+          return DEFAULT_HOST if host.nil? || host.empty?
+
+          cleaned = host.sub(%r{\Ahttps?://}i, '').split('/', 2).first
+          return DEFAULT_HOST if cleaned.nil? || cleaned.empty?
+
+          if cleaned.start_with?('[')
+            cleaned.match?(/\]:\d+\z/) ? cleaned : "#{cleaned}:443"
+          elsif cleaned.count(':') > 1
+            "[#{cleaned}]:443"
+          elsif cleaned.include?(':')
+            cleaned
+          else
+            "#{cleaned}:443"
+          end
+        end
+
         # The collection ID, not its path: paths contain document IDs, which
         # are high-cardinality and may be personal data.
-        def collection_name(receiver)
-          case receiver
+        def collection_name(subject)
+          case subject
           when ::Google::Cloud::Firestore::DocumentReference
-            receiver.document_path.split('/')[-2]
+            subject.document_path.split('/')[-2]
           when ::Google::Cloud::Firestore::Query
-            receiver.query&.from&.first&.collection_id # rubocop:disable Style/SafeNavigationChainLength -- each level is optional in the proto
+            subject.query&.from&.first&.collection_id # rubocop:disable Style/SafeNavigationChainLength -- each level is optional in the proto
+          when ::Google::Cloud::Firestore::AggregateQuery
+            query = subject.query if subject.respond_to?(:query)
+            if query.is_a?(::Google::Cloud::Firestore::Query)
+              collection_name(query)
+            else
+              query&.from&.first&.collection_id # rubocop:disable Style/SafeNavigationChainLength -- v2.13 stores StructuredQuery directly
+            end
+          when String, Symbol
+            parts = subject.to_s.split('/').reject(&:empty?)
+            return nil if parts.empty?
+
+            parts.size.even? ? parts[-2] : parts[-1]
+          else
+            collection_name(subject.ref) if subject.respond_to?(:ref)
+          end
+        end
+
+        def document_path_of(subject)
+          case subject
+          when ::Google::Cloud::Firestore::DocumentReference
+            subject.document_path
+          when String, Symbol
+            parts = subject.to_s.split('/').reject(&:empty?)
+            parts.join('/') if parts.size.even? && !parts.empty?
+          else
+            if subject.respond_to?(:document_path)
+              subject.document_path
+            elsif subject.respond_to?(:ref) && subject.ref.respond_to?(:document_path)
+              subject.ref.document_path
+            end
           end
         end
 
@@ -134,15 +203,26 @@ module OpenTelemetry
           receiver.client.service
         end
 
-        # Tracer#in_span records the exception and sets the status; error.type
-        # is added here, with the full class name as in exception.type.
-        def in_span(name, **options)
-          tracer.in_span(name, **options) do |span, context|
-            LazyRead.track(span) { yield span, context }
-          rescue Exception => e # rubocop:disable Lint/RescueException -- re-raised; in_span itself rescues Exception
-            span.set_attribute('error.type', e.class.name)
-            raise
-          end
+        # Starts and manages a span without Tracer#in_span's unconditional error
+        # recording, so downstream consumer errors can be excluded explicitly and
+        # abandoned lazy reads finish through LazyRead::State without double-ending.
+        def with_managed_span(name, attributes:, kind:, links: nil, boundary: nil, &)
+          span = tracer.start_span(name, attributes: attributes, links: links, kind: kind)
+          state = LazyRead.active_state
+          state&.push_span(span)
+          OpenTelemetry::Trace.with_span(span, &)
+        rescue Exception => e # rubocop:disable Lint/RescueException -- re-raised; matches Tracer#in_span
+          excluded = boundary && LazyRead.consume_downstream_error?(boundary, e)
+          record_error(span, e) if span && !excluded
+          raise
+        ensure
+          span.finish if span && (state.nil? || state.claim_span?(span))
+        end
+
+        def record_error(span, error)
+          span.record_exception(error)
+          span.status = OpenTelemetry::Trace::Status.error("Unhandled exception of type: #{error.class}")
+          span.set_attribute('error.type', error.class.name)
         end
 
         def tracer = Instrumentation.instance.tracer

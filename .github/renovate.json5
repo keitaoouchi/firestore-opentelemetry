@@ -33,7 +33,7 @@
     {
       customType: "regex",
       description: "Update the firebase-tools release that downloads the Firestore emulator in CI",
-      managerFilePatterns: ["/^\\.github/actions/firestore-emulator/action\\.yml$/"],
+      managerFilePatterns: ["/^\\.github/actions/firestore-emulator/action\\.yml$/", "/^examples/firestore-emulator/Dockerfile$/"],
       matchStrings: ["FIREBASE_TOOLS_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
       depNameTemplate: "firebase-tools",
       datasourceTemplate: "npm",

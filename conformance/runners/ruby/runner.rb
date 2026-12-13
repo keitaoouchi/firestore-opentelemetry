@@ -22,8 +22,12 @@ class Unsupported < StandardError; end
 
 # One counter orders span starts, span ends and step boundaries.
 class Clock
-  def initialize = @now = 0
-  def tick = (@now += 1)
+  def initialize
+    @now = 0
+    @lock = Mutex.new
+  end
+
+  def tick = @lock.synchronize { @now += 1 }
 end
 
 # Records every span the SDK starts and finishes, and every call of Span#finish,
@@ -92,14 +96,22 @@ module RpcLog
   }.freeze
 
   class << self
+    attr_accessor :clock
+
     def calls = (@calls ||= [])
+    def attempts = (@attempts ||= [])
     def failures = (@failures ||= {})
+    def lock = (@lock ||= Mutex.new)
   end
 
   RPCS.each do |method_name, rpc|
     define_method(method_name) do |*args, **kwargs, &block|
-      RpcLog.calls << rpc
-      error = RpcLog.failures.delete(rpc)
+      error = nil
+      RpcLog.lock.synchronize do
+        RpcLog.calls << rpc
+        error = RpcLog.failures.delete(rpc)
+        RpcLog.attempts << { rpc: rpc, at: RpcLog.clock&.tick, failed: !error.nil? }
+      end
       raise error if error
 
       super(*args, **kwargs, &block)
@@ -113,6 +125,10 @@ class Runner
   def initialize(scenario, mode)
     @scenario = scenario
     @clock = Clock.new
+    RpcLog.clock = @clock
+    RpcLog.calls.clear
+    RpcLog.attempts.clear
+    RpcLog.failures.clear
     @recorder = Recorder.new(@clock)
     CountFinish.recorder = @recorder
     OpenTelemetry::SDK.configure do |c|
@@ -135,7 +151,7 @@ class Runner
     Thread.new { run_steps(@scenario.fetch('steps'), '') }.join
     @handles.clear
     GC.start
-    { language: 'ruby', spans: @recorder.spans, steps: @steps, rpcs: RpcLog.calls }
+    { language: 'ruby', spans: @recorder.spans, steps: @steps, rpcs: RpcLog.calls, rpc_attempts: RpcLog.attempts }
   rescue Unsupported => e
     { unsupported: true, reason: e.message }
   end
@@ -195,7 +211,16 @@ class Runner
       end
       paths
     when 'query.open' then (@handles[step['as']] = @db.col(path).get) && nil
-    when 'read' then Array.new(step['count']) { @handles.fetch(step['handle']).next[:path] }
+    when 'read'
+      handle = @handles.fetch(step['handle'])
+      paths = []
+      step['count'].times do
+        paths << handle.next[:path]
+      rescue StopIteration
+        record[:exhausted] = true
+        break
+      end
+      paths
     when 'drop' then @handles.delete(step['handle']) && GC.start && nil
     when 'aggregate.get' then @db.col(path).aggregate_query.get.to_a
     when 'batch.commit' then @db.batch { |b| step['paths'].each { |p| b.set(p, data) } } && nil
@@ -220,14 +245,16 @@ class Runner
 
   def bulk(writes, record)
     writer = @db.bulk_writer
-    record[:writes] = writes.map do |write|
+    record[:writes] = []
+    writes.each do |write|
       app_span(write['app_span']) do
-        observed = { current: current, path: write['path'], at: @clock.tick }
+        at = @clock.tick
         writer.set(write['path'], data)
-        observed
+        record[:writes] << { current: current, path: write['path'], at: at }
       end
     end
-    writer.close
+  ensure
+    writer&.close
   end
 end
 

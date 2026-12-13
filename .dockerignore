@@ -1,0 +1,12 @@
+.git
+**/.venv
+**/vendor
+**/gemfiles
+**/.bundle
+**/__pycache__
+**/.pytest_cache
+**/.mutmut-cache
+**/.ruff_cache
+**/coverage
+**/dist
+**/pkg
