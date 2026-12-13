@@ -79,11 +79,18 @@ end
 def restock_at_the_same_time(product_id)
   read = Queue.new
   thread = Thread.new do
+    signaled = false
     TRACER.in_span('POST /admin/restock', kind: :server, attributes: { 'app.product_id' => product_id }) do
-      restock(DB.doc("products/#{product_id}"), 10) { read << true }
+      restock(DB.doc("products/#{product_id}"), 10) do
+        signaled = true
+        read << true
+      end
     end
+  ensure
+    read << false unless signaled
   end
-  read.pop # wait until the restock holds the product, then let checkout read it too
+  ready = read.pop # wait until the restock holds the product, then let checkout read it too
+  thread.join unless ready
   thread
 end
 
