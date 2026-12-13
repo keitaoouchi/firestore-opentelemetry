@@ -22,6 +22,12 @@ DocumentReference.Set          (internal)  operation span: one per public API ca
 - Ruby 3.3 or later
 - google-cloud-firestore 2.13.0 or later
 
+## Installation
+
+```sh
+bundle add firestore-opentelemetry
+```
+
 ## Usage
 
 ```ruby

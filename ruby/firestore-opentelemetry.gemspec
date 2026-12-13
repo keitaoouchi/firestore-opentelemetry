@@ -23,5 +23,6 @@ Gem::Specification.new do |spec|
   # The homepage is the read-only mirror of ruby/; development and issues are in the monorepo.
   spec.metadata['source_code_uri'] = spec.homepage
   spec.metadata['bug_tracker_uri'] = 'https://github.com/keitaoouchi/firestore-opentelemetry/issues'
+  spec.metadata['changelog_uri'] = "#{spec.homepage}/blob/v#{spec.version}/CHANGELOG.md"
   spec.metadata['rubygems_mfa_required'] = 'true'
 end
