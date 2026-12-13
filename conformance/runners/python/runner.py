@@ -12,6 +12,7 @@ from __future__ import annotations
 import gc
 import json
 import sys
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -40,40 +41,51 @@ class Clock:
 
     def __init__(self) -> None:
         self.now = 0
+        self._lock = threading.Lock()
 
     def tick(self) -> int:
-        self.now += 1
-        return self.now
+        with self._lock:
+            self.now += 1
+            return self.now
 
 
 class Recorder(SpanProcessor):
     def __init__(self, clock: Clock) -> None:
         self.clock = clock
+        self._lock = threading.Lock()
         self.started: dict[int, tuple[int, Span]] = {}
         self.ended: dict[int, tuple[int, ReadableSpan]] = {}
         self.end_calls: dict[int, int] = {}
 
     def on_start(self, span: Span, parent_context: Any = None) -> None:
-        self.started[span.context.span_id] = (self.clock.tick(), span)
+        with self._lock:
+            self.started[span.context.span_id] = (self.clock.tick(), span)
 
     def on_end(self, span: ReadableSpan) -> None:
-        self.ended[span.context.span_id] = (self.clock.tick(), span)
+        with self._lock:
+            self.ended[span.context.span_id] = (self.clock.tick(), span)
 
     def count_ends(self) -> None:
         """Counts every call of Span.end, including those the SDK ignores."""
         original = Span.end
         calls = self.end_calls
+        lock = self._lock
 
         def end(span: Span, end_time: int | None = None) -> None:
-            calls[span.context.span_id] = calls.get(span.context.span_id, 0) + 1
+            with lock:
+                calls[span.context.span_id] = calls.get(span.context.span_id, 0) + 1
             original(span, end_time)
 
         Span.end = end  # type: ignore[method-assign]
 
     def spans(self) -> list[dict[str, Any]]:
+        with self._lock:
+            started_items = list(self.started.items())
+            ended = dict(self.ended)
+            end_calls = dict(self.end_calls)
         out = []
-        for span_id, (start, live) in self.started.items():
-            end, done = self.ended.get(span_id, (None, live))
+        for span_id, (start, live) in started_items:
+            end, done = ended.get(span_id, (None, live))
             out.append(
                 {
                     "id": _hex(span_id),
@@ -87,7 +99,7 @@ class Recorder(SpanProcessor):
                     "attributes": _json(dict(done.attributes or {})),
                     "start": start,
                     "end": end,
-                    "end_calls": self.end_calls.get(span_id, 0),
+                    "end_calls": end_calls.get(span_id, 0),
                 }
             )
         return out
@@ -132,11 +144,18 @@ class Runner:
         if mode == "double":
             FirestoreInstrumentor().instrument(tracer_provider=provider)
         self.fake = FakeFirestore()
+        self._rpc_lock = threading.Lock()
+        self.rpc_attempts: list[dict[str, Any]] = []
+        self.fake.on_rpc = self._record_rpc
         for path in scenario.get("seed", []):
             self.fake.seed(path, {"n": 1})
         self.db = self.fake.client
         self.handles: dict[str, Iterator[Any]] = {}
         self.steps: list[dict[str, Any]] = []
+
+    def _record_rpc(self, rpc: str, failed: bool) -> None:
+        with self._rpc_lock:
+            self.rpc_attempts.append({"rpc": rpc, "at": self.clock.tick(), "failed": failed})
 
     @contextmanager
     def app_span(self, name: str | None) -> Iterator[None]:
@@ -158,6 +177,7 @@ class Runner:
             "spans": self.recorder.spans(),
             "steps": self.steps,
             "rpcs": self.fake.calls,
+            "rpc_attempts": self.rpc_attempts,
         }
 
     def run_steps(self, steps: list[dict[str, Any]], prefix: str) -> None:
@@ -214,7 +234,14 @@ class Runner:
             return None
         if do == "read":
             handle = self.handles[step["handle"]]
-            return [next(handle).id for _ in range(step["count"])]
+            docs = []
+            for _ in range(step["count"]):
+                try:
+                    docs.append(next(handle).id)
+                except StopIteration:
+                    record["exhausted"] = True
+                    break
+            return docs
         if do == "drop":
             del self.handles[step["handle"]]
             gc.collect()
@@ -255,13 +282,13 @@ class Runner:
 
     def bulk(self, writes: list[dict[str, Any]], record: dict[str, Any]) -> None:
         writer = self.db.bulk_writer()
-        observed = []
+        observed: list[dict[str, Any]] = []
+        record["writes"] = observed
         for write in writes:
             with self.app_span(write.get("app_span")):
                 observed.append({"current": _current(), "path": write["path"], "at": self.clock.tick()})
                 writer.set(self.db.document(write["path"]), {"n": 1})
         writer.close()
-        record["writes"] = observed
 
 
 def main() -> None:

@@ -132,6 +132,8 @@ final class Runner
     private FirestoreClient $db;
     /** @var list<array<string, mixed>> */
     private array $steps = [];
+    /** @var list<array{rpc: string, at: int, failed: bool}> */
+    private array $rpcAttempts = [];
 
     /** @param array<string, mixed> $scenario */
     public function __construct(private readonly array $scenario, string $mode)
@@ -155,6 +157,9 @@ final class Runner
             );
         }
         $this->transport = new FakeTransport();
+        $this->transport->onCall = function (string $rpc, bool $failed): void {
+            $this->rpcAttempts[] = ['rpc' => $rpc, 'at' => $this->clock->tick(), 'failed' => $failed];
+        };
         $this->db = new FirestoreClient([
             'projectId' => 'test-project',
             'transport' => $this->transport,
@@ -172,7 +177,7 @@ final class Runner
         }
         gc_collect_cycles();
 
-        return ['language' => 'php', 'spans' => $this->recorder->spans(), 'steps' => $this->steps, 'rpcs' => $this->transport->calls];
+        return ['language' => 'php', 'spans' => $this->recorder->spans(), 'steps' => $this->steps, 'rpcs' => $this->transport->calls, 'rpc_attempts' => $this->rpcAttempts];
     }
 
     /** @param list<array<string, mixed>> $steps */
@@ -337,11 +342,16 @@ final class Runner
         // PHP has no background threads: batches are committed by the caller's flush() or close().
         $record['batch_thread'] = 'caller';
         foreach ($writes as $write) {
-            $record['writes'][] = $this->appSpan($write['app_span'] ?? null, function () use ($writer, $write): array {
-                $observed = ['current' => self::current(), 'path' => $write['path'], 'at' => $this->clock->tick()];
+            $this->appSpan($write['app_span'] ?? null, function () use ($writer, $write, &$record): void {
+                $at = $this->clock->tick();
                 $writer->set($this->db->document($write['path']), ['n' => 1]);
-
-                return $observed;
+                $record['writes'][] = [
+                    'current' => self::current(),
+                    'path' => $write['path'],
+                    'at' => $at,
+                    'start' => $at,
+                    'end' => $this->clock->tick(),
+                ];
             });
         }
         $writer->close();

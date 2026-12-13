@@ -9,9 +9,12 @@ bugs, so every rule is shown to fire at least once.
 from __future__ import annotations
 
 import copy
+import sys
 import unittest
+from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check import check, load_table
 
 
@@ -117,10 +120,68 @@ class CheckerTest(unittest.TestCase):
         obs["spans"].append(span("op2", "DocumentReference.Get", "internal", "op", 5, 6))
         self.assertIn("I5", invariants(obs))
 
+    def test_i5_partition_query_allows_same_name_client_child(self) -> None:
+        obs = {
+            "spans": [
+                span("op", "PartitionQuery", "internal", None, 1, 4),
+                span("rpc", "PartitionQuery", "client", "op", 2, 3),
+            ],
+            "steps": [step("0", "partition", 0, 5, None)],
+            "rpcs": ["PartitionQuery"],
+        }
+        self.assertNotIn("I5", invariants(obs))
+
     def test_i5_installing_twice_adds_spans(self) -> None:
         twice = valid()
         twice["spans"].append(span("op2", "DocumentReference.Get", "internal", "app", 5, 6))
         self.assertIn("I5", invariants(valid(), double=twice))
+
+    def test_i5_installing_twice_checks_i1_and_i3(self) -> None:
+        twice = copy.deepcopy(valid())
+        find(twice, "op")["end_calls"] = 2
+        self.assertIn("I1", invariants(valid(), double=twice))
+        twice2 = copy.deepcopy(valid())
+        twice2["steps"][1]["after"] = "op"
+        self.assertIn("I3", invariants(valid(), double=twice2))
+
+    def test_i2_an_operation_parented_to_prior_step_rpc(self) -> None:
+        obs = copy.deepcopy(valid())
+        obs["spans"].append(span("op2", "DocumentReference.Get", "internal", "rpc", 12, 14))
+        obs["steps"].append(step("2", "doc.get", 11, 15, None))
+        self.assertIn("I2", invariants(obs))
+
+    def test_i2_an_rpc_only_call_with_wrong_parent(self) -> None:
+        obs = {
+            "spans": [
+                span("app", "req", "internal", None, 1, 6, foreign=True),
+                span("rpc", "ExecutePipeline", "client", None, 3, 4),
+            ],
+            "steps": [step("0", "pipeline", 2, 5, "app")],
+            "rpcs": ["ExecutePipeline"],
+        }
+        self.assertIn("I2", invariants(obs))
+
+    def test_i5_error_step_with_sent_rpc_and_no_spans(self) -> None:
+        obs = {
+            "spans": [],
+            "steps": [step("0", "doc.get", 0, 5, None, error={"type": "errors.Boom"})],
+            "rpcs": ["BatchGetDocuments"],
+            "rpc_attempts": [{"rpc": "BatchGetDocuments", "at": 2, "failed": True}],
+        }
+        scenario = {"steps": [{"do": "doc.get", "path": "cities/tokyo"}]}
+        self.assertIn("I5", invariants(obs, scenario=scenario))
+
+    def test_i5_error_leaf_hiding_dispatched_rpc(self) -> None:
+        obs = {
+            "spans": [span("op", "DocumentReference.Get", "internal", None, 1, 4, status="error",
+                           attributes={"error.type": "errors.Boom"},
+                           events=[{"name": "exception", "attributes": {"exception.type": "errors.Boom"}}])],
+            "steps": [step("0", "doc.get", 0, 5, None, error={"type": "errors.Boom"})],
+            "rpcs": ["BatchGetDocuments"],
+            "rpc_attempts": [{"rpc": "BatchGetDocuments", "at": 2, "failed": True}],
+        }
+        scenario = {"steps": [{"do": "doc.get", "path": "cities/tokyo"}]}
+        self.assertIn("I5", invariants(obs, scenario=scenario))
 
     def test_i5_a_valid_observation_matches_the_table(self) -> None:
         self.assertEqual(check(valid(), scenario=SCENARIO), [])
@@ -222,6 +283,35 @@ class CheckerTest(unittest.TestCase):
         obs["steps"][1]["error"] = {"type": "errors.Boom"}
         self.assertIn("I7", invariants(obs))
 
+    def test_i7_inner_span_missing_error_on_failed_rpc_attempt(self) -> None:
+        obs = {
+            "spans": [
+                span("op", "DocumentReference.Set", "internal", None, 1, 6, status="error",
+                     attributes={"error.type": "errors.Boom"},
+                     events=[{"name": "exception", "attributes": {"exception.type": "errors.Boom"}}]),
+                span("batch", "Batch.Commit", "internal", "op", 2, 5),
+                span("rpc", "Commit", "client", "batch", 3, 4),
+            ],
+            "steps": [step("0", "doc.set", 0, 7, None, error={"type": "errors.Boom"})],
+            "rpcs": ["Commit"],
+            "rpc_attempts": [{"rpc": "Commit", "at": 3, "failed": True}],
+        }
+        self.assertIn("I7", invariants(obs))
+
+    def test_i7_prior_lazy_span_missing_error_on_later_read(self) -> None:
+        obs = {
+            "spans": [
+                span("q", "Query.Get", "internal", None, 1, 10),
+                span("rpc", "RunQuery", "client", "q", 2, 9),
+            ],
+            "steps": [
+                step("0", "read", 0, 5, None, result=["a"]),
+                step("1", "read", 6, 11, None, error={"type": "errors.Boom"}),
+            ],
+            "rpcs": ["RunQuery"],
+        }
+        self.assertIn("I7", invariants(obs))
+
     def test_i8_a_batch_parented_to_the_wrong_write(self) -> None:
         obs = valid()
         bulk = find(obs, "bulk")
@@ -238,7 +328,35 @@ class CheckerTest(unittest.TestCase):
         obs["steps"][2]["batch_thread"] = "caller"
         self.assertIn("I8", invariants(obs))
         find(obs, "bulk")["parent"] = None
+        find(obs, "bulk")["links"] = []
         self.assertNotIn("I8", invariants(obs))
+
+    def test_i8_a_caller_batch_with_links_fails(self) -> None:
+        obs = valid()
+        obs["steps"][2]["batch_thread"] = "caller"
+        find(obs, "bulk")["parent"] = None
+        self.assertIn("I8", invariants(obs))
+
+    def test_i8_a_caller_threshold_flush_uses_triggering_write_span(self) -> None:
+        obs = {
+            "spans": [
+                span("w1", "first", "internal", None, 2, 4, foreign=True),
+                span("w2", "second", "internal", None, 6, 12, foreign=True),
+                span("bulk", "BulkWriter.Commit", "internal", "w2", 8, 10),
+                span("bw", "BatchWrite", "client", "bulk", 9, 9),
+            ],
+            "steps": [
+                step("0", "bulk", 1, 15, None, batch_thread="caller",
+                     writes=[{"current": "w1", "start": 3, "end": 3}, {"current": "w2", "start": 7, "end": 11}]),
+            ],
+            "rpcs": ["BatchWrite"],
+        }
+        self.assertNotIn("I8", invariants(obs))
+
+    def test_i9_different_exhausted_flag(self) -> None:
+        plain = copy.deepcopy(valid())
+        plain["steps"][1]["exhausted"] = True
+        self.assertIn("I9", invariants(valid(), uninstrumented=plain))
 
     def test_i9_an_extra_rpc(self) -> None:
         plain = copy.deepcopy(valid())

@@ -16,8 +16,9 @@
 (* default SendMode.parallel hands each batch to an executor. A batch span *)
 (* cannot have every write's span as parent, so it takes the span current  *)
 (* at the batch's first write and links the others. In PHP ("caller"),     *)
-(* the caller commits the batches itself when it closes the writer, so the *)
-(* batch span is an ordinary child of the caller's current span (I2).      *)
+(* the caller commits the batches itself synchronously when it closes the  *)
+(* writer or when an enqueue hits MaxBatch, so the batch span is an        *)
+(* ordinary child of the caller's current span at that triggering call.    *)
 (*                                                                         *)
 (* Span ids are positions in `spans`, in start order; 0 means "no span".   *)
 (***************************************************************************)
@@ -52,8 +53,8 @@ End(id) == spans' = [spans EXCEPT ![id].ends = @ + 1]
 DocsIn(batch) == {batch[k].doc : k \in DOMAIN batch}
 AppCount == Cardinality({i \in DOMAIN spans : spans[i].name = "app"})
 
-\* The caller is inside close() and, in caller mode, committing.
-CallerBusy == closing = "closing"
+\* The caller is inside close() or a synchronous caller-thread commit.
+CallerBusy == closing = "closing" \/ (Mode = "caller" /\ commits # {})
 
 ---------------------------------------------------------------------------
 \* The caller's own spans.
@@ -75,14 +76,14 @@ AppEnd ==
 \* raises and nothing is enqueued.
 
 Enqueue(d) ==
-    /\ closing = "open" /\ ~finished /\ Len(written) < MaxWrites
+    /\ ~CallerBusy /\ closing = "open" /\ ~finished /\ Len(written) < MaxWrites
     /\ RejectRepeats => d \notin DocsIn(written)
     /\ written' = Append(written, [doc |-> d, ctx |-> Top])
     /\ buffered' = Append(buffered, [doc |-> d, ctx |-> Top])
     /\ UNCHANGED <<spans, ctx, queued, commits, closing, finished>>
 
 Close ==
-    /\ closing = "open" /\ ~finished
+    /\ ~CallerBusy /\ closing = "open" /\ ~finished
     /\ closing' = "closing"
     /\ UNCHANGED <<spans, ctx, written, buffered, queued, commits, finished>>
 
@@ -117,10 +118,11 @@ Without(seq, k) == SubSeq(seq, 1, k - 1) \o SubSeq(seq, k + 1, Len(seq))
 
 CommitStart ==
     /\ ~finished /\ Cardinality(commits) < Workers
-    \* In caller mode, batches are committed one at a time, in order, inside close().
-    /\ Mode = "caller" => closing = "closing" /\ commits = {}
+    \* In caller mode, batches are committed synchronously one at a time, in order,
+    \* either during close() or when a batch reaches MaxBatch.
+    /\ Mode = "caller" => commits = {}
     /\ \E k \in DOMAIN queued :
-        /\ Mode = "caller" => k = 1
+        /\ Mode = "caller" => k = 1 /\ (closing = "closing" \/ Len(queued[k]) = MaxBatch)
         /\ Start("BulkWriter.Commit", ParentOf(queued[k]), LinksOf(queued[k]))
         /\ queued' = Without(queued, k)
     /\ commits' = commits \cup {[batch |-> NewId, rpc |-> 0, phase |-> "started"]}

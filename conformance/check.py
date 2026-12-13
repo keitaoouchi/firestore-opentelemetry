@@ -72,28 +72,37 @@ class Trace:
         span = self.spans.get(span_id)
         return span["name"] if span else f"(unknown span {span_id})"
 
-    def step_of(self, span: Span) -> Step | None:
-        """The innermost step during which the span started."""
+    def step_at(self, tick: int) -> Step | None:
+        """The innermost step active at `tick`."""
         found = None
         for step in self.steps:
-            if step["start"] <= span["start"] <= step["end"]:
-                if found is None or step["start"] >= found["start"]:
-                    found = step
+            if step["start"] <= tick <= step["end"] and (found is None or step["start"] >= found["start"]):
+                found = step
         return found
+
+    def step_of(self, span: Span) -> Step | None:
+        """The innermost step during which the span started."""
+        return self.step_at(span["start"])
+
+    def attempts_of(self, step: Step) -> list[dict[str, Any]]:
+        """RPC dispatches on the fake whose tick falls in `step`."""
+        return [a for a in self.obs.get("rpc_attempts", []) if self.step_at(a["at"]) is step]
+
+    def client_covering(self, attempt: dict[str, Any]) -> list[Span]:
+        """Client spans matching an RPC attempt's name and tick window."""
+        return [
+            s for s in self.instrumentation_spans()
+            if s["kind"] == "client"
+            and s["name"] == attempt["rpc"]
+            and s["start"] <= attempt["at"] <= (s["end"] if s["end"] is not None else float("inf"))
+        ]
 
     def parent(self, span: Span) -> Span | None:
         return self.spans.get(span["parent"]) if span["parent"] else None
 
 
-def check(normal: Observation, *, uninstrumented: Observation | None = None,
-          double: Observation | None = None, scenario: dict[str, Any] | None = None,
-          table: Table | None = None) -> list[Violation]:
-    """Every violation of I1 to I9 in one scenario's observations.
-
-    The expected span trees (I5) are compared only when the scenario is given; the table
-    defaults to operations.md.
-    """
-    trace = Trace(normal)
+def _check_one(trace: Trace, *, scenario: dict[str, Any] | None = None,
+               table: Table | None = None) -> list[Violation]:
     violations = [
         *_observation_is_complete(trace),
         *_i1_ends_once(trace),
@@ -107,8 +116,30 @@ def check(normal: Observation, *, uninstrumented: Observation | None = None,
     ]
     if scenario is not None:
         violations += _i5_expected_trees(trace, scenario, table or load_table())
+    return violations
+
+
+def check(normal: Observation, *, uninstrumented: Observation | None = None,
+          double: Observation | None = None, scenario: dict[str, Any] | None = None,
+          table: Table | None = None) -> list[Violation]:
+    """Every violation of I1 to I9 in one scenario's observations.
+
+    The expected span trees (I5) are compared only when the scenario is given; the table
+    defaults to operations.md.
+    """
+    loaded = table if table is not None else (load_table() if scenario is not None else None)
+    trace = Trace(normal)
+    violations = _check_one(trace, scenario=scenario, table=loaded)
     if double is not None:
-        violations += _i5_double_install(trace, Trace(double))
+        double_trace = Trace(double)
+        violations += _i5_double_install(trace, double_trace)
+        for v in _check_one(double_trace, scenario=scenario, table=loaded):
+            if v not in violations:
+                violations.append(v)
+        if uninstrumented is not None:
+            for v in _i9_no_behaviour_change(double_trace, Trace(uninstrumented)):
+                if v not in violations:
+                    violations.append(v)
     if uninstrumented is not None:
         violations += _i9_no_behaviour_change(trace, Trace(uninstrumented))
     return violations
@@ -131,17 +162,38 @@ def _i1_ends_once(t: Trace) -> Iterator[Violation]:
 def _i2_parents(t: Trace) -> Iterator[Violation]:
     for span in t.instrumentation_spans():
         parent = t.parent(span)
+        if parent is not None and t.is_rpc(parent["id"]):
+            yield Violation("I2", f"{span['name']} has RPC span {parent['name']} as its parent")
+            continue
         if span["kind"] == "client":
-            if parent is not None and t.is_rpc(parent["id"]):
-                yield Violation("I2", f"RPC span {span['name']} has RPC span {parent['name']} as its parent")
+            if parent is not None and not parent["foreign"]:
+                if parent["start"] > span["start"] or (parent["end"] is not None and span["start"] > parent["end"]):
+                    yield Violation("I2", f"RPC span {span['name']} started outside its parent {parent['name']}")
+                continue
+            step = t.step_of(span)
+            if step is None:
+                yield Violation("I2", f"RPC span {span['name']} started outside every step")
+                continue
+            expected = step["before"]
+            if span["parent"] != expected:
+                yield Violation(
+                    "I2",
+                    f"RPC span {span['name']} (step {step['id']} {step['do']}) has parent {t.name(span['parent'])}, "
+                    f"expected the span current at the call, {t.name(expected)}",
+                )
             continue
         if span["name"] == "BulkWriter.Commit":
             continue  # I8
-        if parent is not None and not parent["foreign"]:
-            continue  # nested operation
         step = t.step_of(span)
         if step is None:
             yield Violation("I2", f"{span['name']} started outside every step")
+            continue
+        if parent is not None and not parent["foreign"]:
+            if t.step_of(parent) is not step:
+                yield Violation(
+                    "I2",
+                    f"{span['name']} (step {step['id']} {step['do']}) has parent {parent['name']} from another step",
+                )
             continue
         expected = step["before"]
         if span["parent"] != expected:
@@ -186,7 +238,14 @@ def _i4_user_code(t: Trace) -> Iterator[Violation]:
 def _i5_one_span_per_call(t: Trace) -> Iterator[Violation]:
     for span in t.instrumentation_spans():
         parent = t.parent(span)
-        if parent is not None and not parent["foreign"] and parent["name"] == span["name"]:
+        if (
+            parent is not None
+            and not parent["foreign"]
+            and parent["kind"] == "internal"
+            and span["kind"] == "internal"
+            and parent["name"] == span["name"]
+            and t.step_of(parent) is t.step_of(span)
+        ):
             yield Violation("I5", f"{span['name']} is nested in another {parent['name']}")
 
 
@@ -401,6 +460,7 @@ def _i5_expected_trees(t: Trace, scenario: dict[str, Any], table: Table) -> Iter
     lang = t.obs.get("language", "")
     by_id = _scenario_steps(scenario["steps"])
     read_handles: set[str] = set()
+    has_attempts = "rpc_attempts" in t.obs
     for step in t.steps:
         if step["do"] in NOT_COMPARED:
             continue
@@ -413,9 +473,6 @@ def _i5_expected_trees(t: Trace, scenario: dict[str, Any], table: Table) -> Iter
             read_handles.add(source.get("handle"))
             if step.get("error"):
                 read_handles.discard(source.get("handle"))  # a read after it may start again
-        observed = _observed_tree(t, step)
-        if step.get("error") and not observed:
-            continue  # rejected before it started an operation
         body = source.get("steps", [])
         if step["do"] == "transaction":
             fails = [i for i, s in enumerate(body) if s["do"] == "tx.fail"]
@@ -424,6 +481,23 @@ def _i5_expected_trees(t: Trace, scenario: dict[str, Any], table: Table) -> Iter
         if selected is None:
             yield Violation("I5", f"operations.md has no tree for step {step['do']!r}")
             continue
+        observed = _observed_tree(t, step)
+        attempts = t.attempts_of(step) if has_attempts else []
+        if has_attempts:
+            for attempt in attempts:
+                if not t.client_covering(attempt):
+                    yield Violation(
+                        "I5",
+                        f"step {step['id']} ({step['do']}) dispatched {attempt['rpc']} at {attempt['at']} "
+                        "without a covering RPC span",
+                    )
+        if step.get("error") and not observed:
+            if attempts:
+                yield Violation(
+                    "I5",
+                    f"step {step['id']} ({step['do']}) sent RPCs {[a['rpc'] for a in attempts]} but emitted no spans",
+                )
+            continue  # rejected before it started an operation
         name, tree = selected
         nested = [s["do"] for s in body]
         # A body that raises stops at the step that raised, which the observation does not
@@ -444,6 +518,8 @@ def _i5_double_install(t: Trace, double: Trace) -> Iterator[Violation]:
     if once != twice:
         yield Violation("I5", "enabling the instrumentation twice changes the spans:\n  once:  "
                         + "\n         ".join(once) + "\n  twice: " + "\n         ".join(twice))
+    if t.obs.get("rpcs") != double.obs.get("rpcs"):
+        yield Violation("I5", f"enabling the instrumentation twice changes the RPCs: {t.obs.get('rpcs')} vs {double.obs.get('rpcs')}")
 
 
 def _i6_rpc_within_operation(t: Trace) -> Iterator[Violation]:
@@ -459,9 +535,12 @@ def _i6_rpc_within_operation(t: Trace) -> Iterator[Violation]:
 
 def _i7_errors(t: Trace) -> Iterator[Violation]:
     for span in t.instrumentation_spans():
-        if span["status"] != "error":
-            continue
         exceptions = [e for e in span["events"] if e["name"] == "exception"]
+        has_error_type = "error.type" in span["attributes"]
+        if span["status"] != "error" and not exceptions and not has_error_type:
+            continue
+        if span["status"] != "error":
+            yield Violation("I7", f"{span['name']} recorded exception data with status {span['status']!r}")
         if len(exceptions) != 1:
             yield Violation("I7", f"{span['name']} has {len(exceptions)} exception events")
         error_type = span["attributes"].get("error.type")
@@ -473,12 +552,47 @@ def _i7_errors(t: Trace) -> Iterator[Violation]:
                 f"{span['name']} has error.type {error_type!r} but exception.type "
                 f"{exceptions[0]['attributes'].get('exception.type')!r}",
             )
+
+    has_attempts = "rpc_attempts" in t.obs
+    if has_attempts:
+        for attempt in t.obs["rpc_attempts"]:
+            if not attempt.get("failed"):
+                continue
+            covering = t.client_covering(attempt)
+            if covering and not any(cs["status"] == "error" for cs in covering):
+                yield Violation(
+                    "I7",
+                    f"failed RPC attempt {attempt['rpc']} at {attempt['at']} was not recorded as ERROR",
+                )
+
     for step in t.steps:
         if not step.get("error"):
             continue
+        is_bg_bulk = step["do"] == "bulk" and step.get("batch_thread") != "caller"
+        prior_ending = [
+            s for s in t.instrumentation_spans()
+            if s["start"] < step["start"]
+            and s["end"] is not None
+            and step["start"] <= s["end"] <= step["end"]
+            and not (is_bg_bulk and s["name"] == "BulkWriter.Commit")
+        ]
+        prior_ids = {s["id"] for s in prior_ending}
+        for span in prior_ending:
+            if span["status"] != "error":
+                yield Violation("I7", f"{span['name']} did not record the {step['error']['type']} of step {step['id']}")
+            elif span["parent"] not in prior_ids and span["attributes"].get("error.type") not in (None, step["error"]["type"]):
+                yield Violation(
+                    "I7",
+                    f"{span['name']} has error.type {span['attributes'].get('error.type')!r}, "
+                    f"but the caller received {step['error']['type']!r}",
+                )
+
         roots = [
             s for s in t.instrumentation_spans()
-            if t.step_of(s) is step and not t.is_operation(s["parent"]) and not t.is_rpc(s["parent"])
+            if t.step_of(s) is step
+            and not t.is_operation(s["parent"])
+            and not t.is_rpc(s["parent"])
+            and not (is_bg_bulk and s["name"] == "BulkWriter.Commit")
         ]
         for root in roots:
             if root["status"] != "error":
@@ -489,6 +603,24 @@ def _i7_errors(t: Trace) -> Iterator[Violation]:
                     f"{root['name']} has error.type {root['attributes'].get('error.type')!r}, "
                     f"but the caller received {step['error']['type']!r}",
                 )
+
+        if has_attempts:
+            for attempt in t.attempts_of(step):
+                if not attempt.get("failed"):
+                    continue
+                for cs in t.client_covering(attempt):
+                    if cs["end"] is None or not (step["start"] <= cs["end"] <= step["end"]):
+                        continue
+                    cur: Span | None = cs
+                    while cur is not None and not cur["foreign"]:
+                        if is_bg_bulk and cur["name"] == "BulkWriter.Commit":
+                            break
+                        if cur["end"] is not None and step["start"] <= cur["end"] <= step["end"] and cur["status"] != "error":
+                            yield Violation(
+                                "I7",
+                                f"{cur['name']} did not record the error from failed {attempt['rpc']} in step {step['id']}",
+                            )
+                        cur = t.parent(cur)
 
 
 def _i8_bulk_writer(t: Trace) -> Iterator[Violation]:
@@ -501,13 +633,23 @@ def _i8_bulk_writer(t: Trace) -> Iterator[Violation]:
                 yield Violation("I8", f"step {step['id']} produced no BulkWriter.Commit span")
             continue
         if step.get("batch_thread") == "caller":
-            # Committed synchronously by close() or flush(): I2 applies.
+            # Committed synchronously by close(), flush(), or a threshold write: I2 applies.
             for batch in batches:
-                if batch["parent"] != step["before"]:
+                if batch["links"]:
+                    yield Violation("I8", "BulkWriter.Commit in caller mode must not have links")
+                trigger = next(
+                    (
+                        w for w in step.get("writes", [])
+                        if w.get("start") is not None and w.get("end") is not None and w["start"] <= batch["start"] <= w["end"]
+                    ),
+                    None,
+                )
+                expected = trigger["current"] if trigger is not None else step["before"]
+                if batch["parent"] != expected:
                     yield Violation(
                         "I8",
                         f"BulkWriter.Commit has parent {t.name(batch['parent'])}, "
-                        f"expected {t.name(step['before'])}, current at close()",
+                        f"expected {t.name(expected)}",
                     )
             continue
         # The span current at each write, in order; None where no span was current.
@@ -551,6 +693,8 @@ def _i9_no_behaviour_change(t: Trace, plain: Trace) -> Iterator[Violation]:
             yield Violation("I9", f"step {a['id']} {a['do']} returns {a.get('result')!r}, {b.get('result')!r} without")
         if a.get("error") != b.get("error"):
             yield Violation("I9", f"step {a['id']} {a['do']} raises {a.get('error')!r}, {b.get('error')!r} without")
+        if bool(a.get("exhausted")) != bool(b.get("exhausted")):
+            yield Violation("I9", f"step {a['id']} {a['do']} exhausted={bool(a.get('exhausted'))}, {bool(b.get('exhausted'))} without")
 
 
 # Running the language runners

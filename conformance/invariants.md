@@ -31,7 +31,8 @@ both on a new violation and on a listed one that has gone away.
 **Lazy operation**
 : An operation whose public call returns an iterator, enumerator or generator without sending a
   request. The request is sent when the caller first reads from it. Examples: Ruby
-  `Query#get` without a block, Python `Query.stream()`, PHP `Query::documents()`.
+  `Query#get` without a block, Python `Query.stream()`, PHP `DocumentReference::collections()` and
+  `CollectionReference::listDocuments()`.
 
 **Instrumented code**
 : Code that runs between the moment control enters a traced method (or the first read of a lazy
@@ -65,7 +66,10 @@ read, and operations that raise.
   operation span (an API that only gets RPC spans, see the Supported operations table) has the
   current span at the time of the request as its parent.
 - The parent of an operation span is the current span at the time of the call. For a lazy
-  operation it is the current span at the time of the first read.
+  operation it is the current span at the time of the first read. In Ruby, when a lazy
+  `Enumerator` is read via `#next` or `#peek`, first-read parent propagation covers the returned
+  `Enumerator` and standard `Enumerator`/`Enumerable` derived enumerators; external `Fiber`
+  wrappers (`Enumerator.new`) run in that fiber's context.
 - The parent of a batch span is given by I8.
 
 The parent may be another operation span: `CollectionReference.Add` holds
@@ -133,8 +137,10 @@ span is the span that was current when the first write in the batch was enqueued
 were current when the other writes were enqueued appear as links, each at most once, and the
 parent never appears among the links.
 
-Where the caller's own `flush()` or `close()` commits the batch on the caller's thread (PHP), the
-batch span is an ordinary operation span: its parent is the current span at that call (I2).
+Where the caller commits the batch synchronously on the caller's thread (PHP: an explicit `flush()`
+or `close()`, or an implicit threshold flush triggered inside a write method when `maxBatchSize` is
+reached), the batch span's parent is the current span at that triggering call (I2), and its links
+are empty.
 
 ### I9. Observing does not change behaviour
 
