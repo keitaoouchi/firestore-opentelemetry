@@ -16,6 +16,7 @@ use OpenTelemetry\Contrib\Instrumentation\Firestore\RpcSpans;
 use OpenTelemetry\SDK\Common\Configuration\EnvComponentLoaderRegistry;
 use OpenTelemetry\SDK\Common\Configuration\EnvResolver;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 
 final class ConfigurationTest extends TestCase
 {
@@ -86,6 +87,29 @@ final class ConfigurationTest extends TestCase
 
         self::assertInstanceOf(FirestoreConfiguration::class, $config);
         self::assertFalse($config->enabled);
+    }
+
+    public function test_configuration_file_normalizes_empty_peer_service_and_rejects_non_string(): void
+    {
+        $emptyFile = sys_get_temp_dir() . '/otel-' . uniqid('', true) . '.yaml';
+        $invalidFile = sys_get_temp_dir() . '/otel-' . uniqid('', true) . '.yaml';
+
+        try {
+            file_put_contents($emptyFile, "file_format: '1.0'\ninstrumentation/development:\n  php:\n    firestore:\n      peer_service: ''\n");
+            $config = Configuration::parseFile($emptyFile)
+                ->getInstrumentationConfig()
+                ->get(FirestoreConfiguration::class);
+            self::assertInstanceOf(FirestoreConfiguration::class, $config);
+            self::assertNull($config->peerService);
+
+            file_put_contents($invalidFile, "file_format: '1.0'\ninstrumentation/development:\n  php:\n    firestore:\n      peer_service: 123\n");
+            $this->expectException(InvalidConfigurationException::class);
+            $this->expectExceptionMessage('peer_service must be a string or null.');
+            Configuration::parseFile($invalidFile)->getInstrumentationConfig();
+        } finally {
+            @unlink($emptyFile);
+            @unlink($invalidFile);
+        }
     }
 
     public function test_the_sdk_finds_the_instrumentation_and_its_env_loader(): void

@@ -4,9 +4,17 @@ declare(strict_types=1);
 
 namespace OpenTelemetry\Tests\Contrib\Instrumentation\Firestore\Unit;
 
+use Google\ApiCore\Call;
 use Google\Cloud\Firestore\Aggregate;
 use Google\Cloud\Firestore\Transaction;
+use Google\Cloud\Firestore\V1\BeginTransactionRequest;
+use Google\Cloud\Firestore\V1\BeginTransactionResponse;
+use Google\Cloud\Firestore\V1\TransactionOptions;
+use Google\Cloud\Firestore\V1\TransactionOptions\ReadWrite;
 use Google\Rpc\Code;
+use GuzzleHttp\Promise\Create;
+use OpenTelemetry\Contrib\Instrumentation\Firestore\FirestoreConfiguration;
+use OpenTelemetry\Contrib\Instrumentation\Firestore\Internal\RpcMiddleware;
 use OpenTelemetry\Tests\Contrib\Instrumentation\Firestore\FakeTransport;
 use OpenTelemetry\Tests\Contrib\Instrumentation\Firestore\TestCase;
 
@@ -77,5 +85,53 @@ final class TransactionTest extends TestCase
         self::assertSame(['Initiate transaction retry'], array_map(static fn($e) => $e->getName(), $run->getEvents()));
         self::assertCount(2, array_filter($this->names(), static fn($n) => $n === 'Transaction.Commit'));
         self::assertSame(\OpenTelemetry\API\Trace\StatusCode::STATUS_UNSET, $run->getStatus()->getCode());
+    }
+
+    public function test_snapshot_records_collection_path_and_document_reference_doc_count(): void
+    {
+        $this->instrument(new FirestoreConfiguration(recordDocumentPaths: true));
+        $db = $this->client();
+
+        $db->runTransaction(static function (Transaction $t) use ($db): void {
+            $doc = $db->document('cities/tokyo');
+            $t->snapshot($doc);
+            $doc->snapshot(['transaction' => 'tx-1']);
+        });
+
+        $spans = array_values(array_filter($this->spans(), static fn($s) => $s->getName() === 'Transaction.Get.Document'));
+        self::assertCount(2, $spans);
+        self::assertSame('cities', $spans[0]->getAttributes()->get('db.collection.name'));
+        self::assertSame('cities/tokyo', $spans[0]->getAttributes()->get('gcp.firestore.document_path'));
+        self::assertSame(1, $spans[0]->getAttributes()->get('gcp.firestore.doc_count'));
+        self::assertSame(1, $spans[1]->getAttributes()->get('gcp.firestore.doc_count'));
+    }
+
+    public function test_rpc_middleware_deduplicates_retry_event_for_the_same_transaction(): void
+    {
+        $tracer = $this->tracerProvider->getTracer('test');
+        $run = $tracer->spanBuilder('Transaction.Run')->startSpan();
+        $scope = $run->activate();
+
+        try {
+            $middleware = new RpcMiddleware(
+                static fn(): mixed => Create::promiseFor(new BeginTransactionResponse()),
+                'firestore.googleapis.com:443',
+            );
+            $request = (new BeginTransactionRequest())
+                ->setDatabase('projects/test-project/databases/(default)')
+                ->setOptions((new TransactionOptions())->setReadWrite((new ReadWrite())->setRetryTransaction('tx-1')));
+            $call = new Call('google.firestore.v1.Firestore/BeginTransaction', BeginTransactionResponse::class, $request);
+
+            $middleware($call, [])->wait();
+            $middleware($call, [])->wait();
+        } finally {
+            $scope->detach();
+            $run->end();
+        }
+
+        self::assertSame(
+            ['Initiate transaction retry'],
+            array_map(static fn($e) => $e->getName(), $this->span('Transaction.Run')->getEvents()),
+        );
     }
 }

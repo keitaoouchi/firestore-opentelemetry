@@ -111,5 +111,6 @@ final class ContractTest extends TestCase
     {
         // @phpstan-ignore function.alreadyNarrowedType (true for the installed gax; the test guards future releases)
         self::assertTrue(method_exists(GapicClient::class, 'prependMiddleware'));
+        self::assertTrue((new ReflectionClass(GapicClient::class))->hasMethod('createCallStack'));
     }
 }
