@@ -4,8 +4,8 @@ name: Release
 #
 #   ruby/v<version>    builds the gem and pushes it to RubyGems.org
 #   python/v<version>  builds the sdist and wheel and uploads them to PyPI
-#   php/v<version>     nothing to upload: split.yml pushes the tag to the PHP mirror as
-#                      v<version>, and Packagist reads it from there
+#   php/v<version>     nothing to upload: mirror-tag pushes v<version> to the PHP
+#                      mirror after prepare succeeds, and Packagist reads it there
 #
 # Each release also gets a GitHub Release in this repository, with the matching section
 # of <package>/CHANGELOG.md as its notes.
@@ -69,7 +69,16 @@ jobs:
 
       # A tag on a branch that never went through review must not publish anything.
       - name: Check that the tagged commit is on main
+        env:
+          REF_NAME: ${{ github.ref_name }}
         run: |
+          deref=$(git ls-remote --tags origin "refs/tags/$REF_NAME^{}" | awk '{print $1}')
+          direct=$(git ls-remote --tags origin "refs/tags/$REF_NAME" | awk '{print $1}')
+          actual_sha=${deref:-$direct}
+          if [ "$actual_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $REF_NAME on origin points to ${actual_sha:-<missing>}, expected $GITHUB_SHA."
+            exit 1
+          fi
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::$GITHUB_SHA is not on main. Tag a commit of main."
             exit 1
@@ -120,6 +129,67 @@ jobs:
         with:
           name: release-notes
           path: release-notes.md
+
+  mirror-tag:
+    needs: prepare
+    runs-on: ubuntu-latest
+    environment: mirrors
+    permissions:
+      contents: read
+    concurrency:
+      group: split-${{ needs.prepare.outputs.package }}-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Resolve mirror target
+        id: target
+        env:
+          PACKAGE: ${{ needs.prepare.outputs.package }}
+        run: |
+          case "$PACKAGE" in
+            ruby)
+              echo "mirror=keitaoouchi/firestore-opentelemetry-ruby" >> "$GITHUB_OUTPUT"
+              echo "secret=RUBY_MIRROR_DEPLOY_KEY" >> "$GITHUB_OUTPUT"
+              ;;
+            python)
+              echo "mirror=keitaoouchi/firestore-opentelemetry-python" >> "$GITHUB_OUTPUT"
+              echo "secret=PYTHON_MIRROR_DEPLOY_KEY" >> "$GITHUB_OUTPUT"
+              ;;
+            php)
+              echo "mirror=keitaoouchi/firestore-opentelemetry-php" >> "$GITHUB_OUTPUT"
+              echo "secret=PHP_MIRROR_DEPLOY_KEY" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Unexpected package: $PACKAGE"
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify the tag still exists at this commit
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          deref=$(git ls-remote --tags origin "refs/tags/$REF_NAME^{}" | awk '{print $1}')
+          direct=$(git ls-remote --tags origin "refs/tags/$REF_NAME" | awk '{print $1}')
+          actual_sha=${deref:-$direct}
+          if [ "$actual_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $REF_NAME on origin points to ${actual_sha:-<missing>}, expected $GITHUB_SHA."
+            exit 1
+          fi
+
+      - uses: ./.github/actions/subtree-split
+        with:
+          package: ${{ needs.prepare.outputs.package }}
+          mirror: ${{ steps.target.outputs.mirror }}
+          target: refs/tags/v${{ needs.prepare.outputs.version }}
+          deploy-key: ${{ secrets[steps.target.outputs.secret] }}
+          secret-name: ${{ steps.target.outputs.secret }}
+          commit-sha: ${{ github.sha }}
 
   build-ruby:
     needs: prepare
@@ -222,11 +292,10 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   github-release:
-    needs: [prepare, build-ruby, publish-ruby, build-python, publish-python]
-    # Runs after whichever publish job applies (the others are skipped), and for php/
-    # straight after prepare.
+    needs: [prepare, mirror-tag, build-ruby, publish-ruby, build-python, publish-python]
+    # Runs after mirror-tag and whichever publish job applies (the others are skipped).
     if: >-
-      always() && needs.prepare.result == 'success'
+      always() && needs.prepare.result == 'success' && needs.mirror-tag.result == 'success'
       && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-latest
     permissions:

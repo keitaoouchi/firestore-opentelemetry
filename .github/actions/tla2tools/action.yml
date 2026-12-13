@@ -36,13 +36,37 @@ runs:
   using: composite
   steps:
     # GitHub's Ubuntu runners ship a JDK, so there is no setup-java step.
+    - name: Pin tla2tools.jar
+      id: pin
+      shell: bash
+      run: |
+        echo "tag=tools/tla2tools-3ebc60c" >> "$GITHUB_OUTPUT"
+        echo "sha256=60f4f0a3d591b159868005c3a00c76859b4cd709a8a7817a414b6e9380f0875f" >> "$GITHUB_OUTPUT"
+
+    - name: Restore tla2tools.jar
+      id: cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/.cache/tla2tools
+        key: tla2tools-${{ steps.pin.outputs.tag }}
+
     - name: Download tla2tools.jar
+      if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
-        TAG: tools/tla2tools-3ebc60c
-        SHA256: 60f4f0a3d591b159868005c3a00c76859b4cd709a8a7817a414b6e9380f0875f
+        TAG: ${{ steps.pin.outputs.tag }}
       run: |
-        jar="$RUNNER_TEMP/tla2tools.jar"
-        curl -fsSL --retry 3 -o "$jar" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/tla2tools.jar"
+        mkdir -p ~/.cache/tla2tools
+        jar="$HOME/.cache/tla2tools/tla2tools.jar"
+        if ! curl -fsSL --retry 3 -o "$jar" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/tla2tools.jar"; then
+          curl -fsSL --retry 3 -o "$jar" "$GITHUB_SERVER_URL/keitaoouchi/firestore-opentelemetry/releases/download/$TAG/tla2tools.jar"
+        fi
+
+    - name: Verify tla2tools.jar
+      shell: bash
+      env:
+        SHA256: ${{ steps.pin.outputs.sha256 }}
+      run: |
+        jar="$HOME/.cache/tla2tools/tla2tools.jar"
         echo "$SHA256  $jar" | sha256sum --check
         echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
