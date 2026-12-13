@@ -87,6 +87,7 @@ describe 'the rest of the instrumented surface on the emulator' do
        DocumentReference.ListCollections ListCollectionIds DocumentReference.Delete].each do |name|
       _(names).must_include name
     end
+    _(names.count('DocumentReference.ListCollections')).must_equal 1
   end
 
   it 'traces list_documents' do
@@ -97,6 +98,7 @@ describe 'the rest of the instrumented surface on the emulator' do
   it 'traces aggregate queries' do
     _(db.col(collection).aggregate_query.add_count.get.first.get).must_equal 1
     _(child_of?(span('RunAggregationQuery'), span('AggregationQuery.Get'))).must_equal true
+    _(span('AggregationQuery.Get').attributes['db.collection.name']).must_equal collection
   end
 
   it 'nests transaction reads and the commit under Transaction.Run' do
@@ -109,10 +111,24 @@ describe 'the rest of the instrumented surface on the emulator' do
 
     run = span('Transaction.Run')
     _(run.attributes['gcp.firestore.transaction_type']).must_equal 'READ_WRITE'
+    _(run.attributes['gcp.firestore.attempts_allowed']).must_equal 6
     %w[Transaction.Get.Document Transaction.Get.Query Transaction.Get.AggregationQuery Transaction.Commit].each do |name|
       _(child_of?(span(name), run)).must_equal true, "#{name} is not a child of Transaction.Run"
     end
     _(span_names).wont_include 'Transaction.Get.Documents'
+  end
+
+  it 'records relative document paths when record_document_paths is enabled' do
+    inst = OpenTelemetry::Instrumentation::Firestore::Instrumentation.instance
+    inst.instance_variable_set(:@installed, false)
+    inst.install(record_document_paths: true)
+    EXPORTER.reset
+
+    db.doc("#{collection}/alice").get
+    _(span('DocumentReference.Get').attributes['gcp.firestore.document_path']).must_equal "#{collection}/alice"
+  ensure
+    inst.instance_variable_set(:@installed, false)
+    inst.install({})
   end
 
   it 'traces the rollback when the transaction block raises' do

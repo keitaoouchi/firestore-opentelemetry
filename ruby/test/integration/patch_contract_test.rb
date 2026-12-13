@@ -14,8 +14,9 @@ describe 'patch contract' do
     describe target.name do
       it 'finds every declared method upstream' do
         patch.traced_methods.each_key do |method_name|
-          defined = target.method_defined?(method_name) || target.private_method_defined?(method_name)
-          _(defined).must_equal true, "#{target}##{method_name} is gone upstream"
+          method = target.instance_method(method_name)
+          _(method.owner).must_equal patch
+          _(method.super_method).wont_be_nil "#{target}##{method_name} is gone upstream"
         end
       end
 
@@ -35,14 +36,32 @@ describe 'patch contract' do
     firestore = Google::Cloud::Firestore
 
     it 'finds Transaction.from_client taking the client positionally' do
-      _(firestore::Transaction.method(:from_client).parameters.first).must_equal %i[req client]
+      method = firestore::Transaction.method(:from_client)
+      _(method.owner).must_equal patches::TransactionRetry
+      _(method.super_method).wont_be_nil
+      _(method.super_method.parameters.first).must_equal %i[req client]
+    end
+
+    it 'finds Client#transaction accepting max_retries:' do
+      method = firestore::Client.instance_method(:transaction)
+      _(method.super_method.parameters).must_include %i[key max_retries]
+    end
+
+    it 'finds AggregateQuery exposing its underlying query' do
+      _(firestore::AggregateQuery.method_defined?(:query)).must_equal true
     end
 
     it 'finds BulkWriterOperation#initialize taking (write, retries)' do
-      _(firestore::BulkWriterOperation.instance_method(:initialize).parameters).must_equal [%i[req write], %i[req retries]]
+      method = firestore::BulkWriterOperation.instance_method(:initialize)
+      _(method.owner).must_equal patches::BulkWriterOperation
+      _(method.super_method).wont_be_nil
+      _(method.super_method.parameters).must_equal [%i[req write], %i[req retries]]
     end
 
     it 'finds BulkCommitBatch exposing its operations and keeping the service in @service' do
+      method = firestore::BulkCommitBatch.instance_method(:commit)
+      _(method.owner).must_equal patches::BulkCommitBatch
+      _(method.super_method).wont_be_nil
       batch = firestore::BulkCommitBatch.new(:service, [])
       _(batch.operations).must_equal []
       _(batch.instance_variable_get(:@service)).must_equal :service

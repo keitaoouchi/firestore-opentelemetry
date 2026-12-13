@@ -28,10 +28,10 @@ module OpenTelemetry
       #   arguments and returns one.
       # - `attributes:` are static attributes added to every span of the method.
       module Patch
-        def traces(*method_names, as:, lazy: false, counts: nil, path: false, attributes: nil)
+        def traces(*method_names, as:, lazy: false, counts: nil, path: false, target: false, attributes: nil)
           method_names.each do |method_name|
             traced_methods[method_name] = as
-            define_traced_method(method_name, as, lazy: lazy, counts: counts, path: path, attributes: attributes)
+            define_traced_method(method_name, as, lazy: lazy, counts: counts, path: path, target: target, attributes: attributes)
           end
         end
 
@@ -51,26 +51,45 @@ module OpenTelemetry
 
         private
 
-        def define_traced_method(method_name, span_name, lazy:, counts:, path:, attributes:)
+        def define_traced_method(method_name, span_name, lazy:, counts:, path:, target:, attributes:)
           define_method(method_name) do |*args, **kwargs, &block|
+            return super(*args, **kwargs, &block) if LazyRead.consume_bypass?(self)
+
             lazy_call = lazy && (lazy == true || lazy.call(*args))
-            return LazyRead.wrap(super(*args, **kwargs, &block)) if block.nil? && lazy_call
-
             name = span_name.is_a?(String) ? span_name : span_name.call(*args)
-            trace = lambda do |*| # Context.with_current passes the context
-              SpanRecorder.operation(name, receiver: self, path: path, attributes: attributes) do |span|
-                next super(*args, **kwargs, &block) unless counts && block
+            extra = attributes.respond_to?(:call) ? attributes.call(*args, **kwargs) : attributes
+            subject = target && !args.empty? ? args.first : self
+            record_path = path.respond_to?(:call) ? path.call(*args) : path
 
-                count = 0
-                super(*args, **kwargs) do |*yielded|
-                  count += 1
-                  block.call(*yielded)
+            if block.nil? && lazy_call
+              return LazyRead.wrap(
+                super(*args, **kwargs, &block),
+                span_name: name,
+                receiver: self,
+                target: subject,
+                counts: counts,
+                path: record_path,
+                attributes: extra
+              )
+            end
+
+            SpanRecorder.operation(name, receiver: self, target: subject, path: record_path, attributes: extra) do |span, owned|
+              count = 0
+              begin
+                if block
+                  super(*args, **kwargs) do |*yielded|
+                    count += 1
+                    SpanRecorder.without_current_operation { block.call(*yielded) }
+                  end
+                else
+                  result = super(*args, **kwargs)
+                  count = result.nil? ? 0 : 1
+                  result
                 end
               ensure
-                span.set_attribute(counts, count) if counts && block
+                span.set_attribute(counts, count) if counts && owned
               end
             end
-            lazy_call ? LazyRead.adopt(&trace) : trace.call
           end
         end
       end

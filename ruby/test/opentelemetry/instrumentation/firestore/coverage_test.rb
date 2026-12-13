@@ -56,6 +56,7 @@ describe 'instrumented operations' do
 
       enum.to_a
       _(spans.map(&:name)).must_equal ['RunAggregationQuery', 'AggregationQuery.Get']
+      _(span('AggregationQuery.Get').attributes['db.collection.name']).must_equal 'users'
     end
   end
 
@@ -82,9 +83,41 @@ describe 'instrumented operations' do
 
       run = span('Transaction.Run')
       _(run.attributes['gcp.firestore.transaction_type']).must_equal 'READ_WRITE'
+      _(run.attributes['gcp.firestore.attempts_allowed']).must_equal 6
       %w[Transaction.Get.Document Transaction.Get.Query Transaction.Get.AggregationQuery Transaction.Commit].each do |name|
         _(child_of?(span(name), run)).must_equal true, "#{name} is not a child of Transaction.Run"
       end
+      _(span('Transaction.Get.AggregationQuery').attributes['db.collection.name']).must_equal 'users'
+    end
+
+    it 'records gcp.firestore.attempts_allowed from max_retries' do
+      db.transaction(max_retries: 2) { |tx| tx.set('users/bob', { name: 'Bob' }) }
+
+      _(span('Transaction.Run').attributes['gcp.firestore.attempts_allowed']).must_equal 3
+    end
+
+    it 'records nested transactions, nested block reads, and leading-slash document paths' do
+      instrumentation.instance_variable_set(:@installed, false)
+      instrumentation.install(record_document_paths: true)
+      EXPORTER.reset
+
+      db.transaction do |tx|
+        tx.get('/users/alice')
+        tx.get(db.col('users')) { |_| tx.get('users/bob') }
+        db.read_only_transaction { |ro| ro.get('users/carol') }
+      end
+
+      tx_runs = spans.select { |s| s.name == 'Transaction.Run' }
+      _(tx_runs.size).must_equal 2
+      _(child_of?(tx_runs.first, tx_runs.last)).must_equal true
+
+      doc_gets = spans.select { |s| s.name == 'Transaction.Get.Document' }
+      _(doc_gets.size).must_equal 5
+      _(doc_gets[0].attributes['db.collection.name']).must_equal 'users'
+      _(doc_gets[0].attributes['gcp.firestore.document_path']).must_equal 'users/alice'
+      _(doc_gets[0].attributes['gcp.firestore.doc_count']).must_equal 1
+      _(child_of?(doc_gets[1], span('Transaction.Get.Query'))).must_equal true
+      _(child_of?(doc_gets[4], tx_runs.first)).must_equal true
     end
 
     it 'does not nest Transaction.Get.Documents under the Transaction.Get.Document it delegates to' do
