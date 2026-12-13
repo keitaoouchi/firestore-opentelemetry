@@ -80,8 +80,9 @@ application opens.
              "links": [], "status": "unset", "events": [], "attributes": {},
              "start": 4, "end": 9, "end_calls": 1}],
   "steps": [{"id": "0.1", "do": "read", "start": 3, "end": 10, "before": "…", "after": "…",
-             "result": ["tokyo"], "error": null, "user_code": [{"form": "iteration", "current": "…"}]}],
-  "rpcs": ["RunQuery"]
+             "result": ["tokyo"], "exhausted": false, "error": null, "user_code": [{"form": "iteration", "current": "…"}]}],
+  "rpcs": ["RunQuery"],
+  "rpc_attempts": [{"rpc": "RunQuery", "at": 5, "failed": false}]
 }
 ```
 
@@ -91,6 +92,10 @@ application opens.
   because the span has already ended.
 - `foreign` marks spans opened by the scenario rather than by the instrumentation.
 - `before` and `after` are the current span when the step starts and ends.
+- `rpc_attempts` records each RPC dispatch on the fake transport with its `at` tick and whether
+  it failed.
+- `read` steps set `exhausted: true` when the iterator reaches the end instead of failing with
+  `StopIteration`.
 - `bulk` steps add `writes` (for each write, the span current at the time, the document path, and
-  `at`, a tick of the shared counter taken just before the write) and, in PHP,
-  `batch_thread: "caller"`.
+  `at`, a tick of the shared counter taken just before the write; in PHP also `start` and `end`
+  covering the write call) and, in PHP, `batch_thread: "caller"`.

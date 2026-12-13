@@ -31,6 +31,7 @@ use Google\Rpc\Code;
 use Google\Rpc\Status;
 use GuzzleHttp\Promise\Create;
 use stdClass;
+use Throwable;
 
 /**
  * Stands in for gRPC under a real FirestoreClient.
@@ -45,6 +46,9 @@ final class FakeTransport implements TransportInterface
 
     /** @var list<string> RPC names, in the order they were called */
     public array $calls = [];
+
+    /** @var ?Closure(string, bool): void */
+    public ?Closure $onCall = null;
 
     /** @var array<string, Closure(Message): (Message|list<Message>|ApiException)> */
     private array $handlers = [];
@@ -115,7 +119,8 @@ final class FakeTransport implements TransportInterface
     /** @return Message|list<Message>|ApiException */
     private function respond(Call $call): Message|array|ApiException
     {
-        $rpc = substr($call->getMethod(), strrpos($call->getMethod(), '/') + 1);
+        $pos = strrpos($call->getMethod(), '/');
+        $rpc = $pos === false ? $call->getMethod() : substr($call->getMethod(), $pos + 1);
         $this->calls[] = $rpc;
         $request = $call->getMessage();
         $handler = $this->handlers[$rpc] ?? match ($rpc) {
@@ -131,7 +136,20 @@ final class FakeTransport implements TransportInterface
             default => throw new \LogicException("no fake response for $rpc"),
         };
 
-        return $handler($request);
+        try {
+            $result = $handler($request);
+        } catch (Throwable $e) {
+            if ($this->onCall !== null) {
+                ($this->onCall)($rpc, true);
+            }
+
+            throw $e;
+        }
+        if ($this->onCall !== null) {
+            ($this->onCall)($rpc, $result instanceof ApiException);
+        }
+
+        return $result;
     }
 
     private function defaultCommit(CommitRequest $request): CommitResponse
