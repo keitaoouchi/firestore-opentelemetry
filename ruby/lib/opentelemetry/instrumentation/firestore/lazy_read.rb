@@ -6,51 +6,24 @@ module OpenTelemetry
       # Keeps spans for lazy Enumerators accurate across both block-style
       # iteration and Enumerator#next / derived Enumerator pulls.
       #
-      # Ruby runs Enumerator#next on an internal Fiber, and OpenTelemetry context
-      # is Fiber-local. Returning a Cursor < ::Enumerator subclass:
-      # 1. Propagates the pull-site Context into the traversal for direct pulls
+      # Extending the single Enumerator returned by an upstream lazy method avoids
+      # wrapping it in a second Enumerator::Generator Fiber while ensuring:
+      # 1. Pull-site Context is handed off into the traversal for direct pulls
       #    and derived Enumerator / Enumerable / Enumerator::Lazy chains.
-      # 2. Restores the caller's Context and suspends producer span tracking
-      #    whenever a value is yielded out, keeping user code out of operation
-      #    and RPC spans (and isolating downstream consumer exceptions).
-      # 3. Registers finalizers on both the active driver and a stack-local
-      #    sentinel inside drive so abandoned Fibers finish spans LIFO without
-      #    retaining the Cursor through closure environments.
+      # 2. Caller Context is restored and producer span tracking is suspended
+      #    around each yielded item, keeping user code (and its errors) out of
+      #    operation and RPC spans.
+      # 3. Both the pull driver and a stack-local sentinel register finalizers so
+      #    abandoned Enumerators finish spans LIFO without retaining closures.
       module LazyRead
         ACTIVE_STATE = :otel_firestore_lazy_state
-        BYPASS = :otel_firestore_lazy_bypass
+        ENUMERATING = :otel_firestore_enumerating
         DOWNSTREAM_OP_ERROR = :otel_firestore_downstream_op_error
         DOWNSTREAM_RPC_ERROR = :otel_firestore_downstream_rpc_error
-        private_constant :ACTIVE_STATE, :BYPASS, :DOWNSTREAM_OP_ERROR, :DOWNSTREAM_RPC_ERROR
-
-        # Immutable operation metadata plus per-cursor handoff stack, kept separate
-        # from Cursor so the Enumerator generator block never captures Cursor (self).
-        Config = Struct.new(:raw_enum, :span_name, :receiver, :target, :counts, :path, :attributes, :handoff_stack) do
-          def dup_for_copy
-            self.class.new(raw_enum.dup, span_name, receiver, target, counts, path, attributes, [])
-          end
-
-          def push_handoff(context, driver)
-            entry = { context: context, driver: driver }
-            handoff_stack << entry
-            entry
-          end
-
-          def pop_handoff(entry)
-            handoff_stack.delete(entry)
-          end
-
-          def consume_handoff
-            entry = handoff_stack.first
-            handoff_stack.clear
-            entry
-          end
-        end
-        private_constant :Config
+        private_constant :ACTIVE_STATE, :ENUMERATING, :DOWNSTREAM_OP_ERROR, :DOWNSTREAM_RPC_ERROR
 
         # Detached per-traversal lifecycle state. Holds no reference back to the
-        # Cursor, raw Enumerator, Fiber, or GC sentinel so finalized owners can
-        # always be collected.
+        # Enumerator, Fiber, or GC sentinel so abandoned owners can always be collected.
         class State
           attr_writer :operation_span
 
@@ -68,41 +41,58 @@ module OpenTelemetry
 
           def record_yield!
             @count += 1
-            @operation_span&.set_attribute(@counts_attr, @count) if @counts_attr
+            @operation_span.set_attribute(@counts_attr, @count) if @counts_attr && @operation_span&.recording?
           end
 
           def finish
             return if @finished
 
             @finished = true
-            @operation_span&.set_attribute(@counts_attr, @count) if @counts_attr
+            return if @open_spans.empty?
+
+            @operation_span.set_attribute(@counts_attr, @count) if @counts_attr && @operation_span&.recording?
             spans = @open_spans.reverse
             @open_spans.clear
             spans.each(&:finish)
           end
         end
 
-        # Pull-site context handoff and downstream derived-enumerator propagation
-        # shared by Cursor and any Enumerator derived from it.
+        # Pull-site context handoff, traversal tagging, and derived-enumerator
+        # propagation shared by Root and any Enumerator derived from it.
         module DerivedHandoff
           ALWAYS_DERIVED = (%i[lazy chain chunk chunk_while slice_before slice_after slice_when] & ::Enumerator.instance_methods).freeze
+          DIRECT_BLOCK_ENUMERATORS = (%i[each_with_index with_index each_with_object with_object] & ::Enumerator.instance_methods).freeze
           BLOCKLESS_OR_LAZY = (%i[
-            with_index with_object each_with_index each_with_object each_entry each_slice each_cons
+            each_entry each_slice each_cons
             reverse_each cycle map collect flat_map collect_concat select find_all filter
             filter_map reject grep grep_v zip take take_while drop drop_while uniq
             find detect find_index group_by partition sort_by max_by min_by minmax_by
             to_enum enum_for
           ] & ::Enumerator.instance_methods).freeze
-          private_constant :ALWAYS_DERIVED, :BLOCKLESS_OR_LAZY
+          private_constant :ALWAYS_DERIVED, :DIRECT_BLOCK_ENUMERATORS, :BLOCKLESS_OR_LAZY
+
+          def each(...)
+            return LazyRead.decorate_derived(super, @otel_firestore_root, self) unless block_given?
+
+            LazyRead.with_enumerating(@otel_firestore_root) { super }
+          end
+
+          DIRECT_BLOCK_ENUMERATORS.each do |method_name|
+            define_method(method_name) do |*args, **kwargs, &block|
+              return LazyRead.with_enumerating(@otel_firestore_root) { super(*args, **kwargs, &block) } if block && !is_a?(::Enumerator::Lazy)
+
+              LazyRead.decorate_derived(super(*args, **kwargs, &block), @otel_firestore_root, self)
+            end
+          end
 
           %i[next peek next_values peek_values].each do |method_name|
             define_method(method_name) do
               root = @otel_firestore_root
               should_push = root && !LazyRead.driver_active?(self)
-              entry = should_push ? root.push_handoff(Context.current, self) : nil
+              entry = should_push ? root.otel_firestore_push_handoff(Context.current, self) : nil
               super()
             ensure
-              root&.pop_handoff(entry) if entry
+              root&.otel_firestore_pop_handoff(entry) if entry
             end
           end
 
@@ -142,86 +132,90 @@ module OpenTelemetry
           end
         end
 
-        # An Enumerator subclass owning the operation span lifecycle for a lazy
-        # Firestore read. Keeps Cursor uncaptured by the generator Fiber so GC
-        # collects Cursor directly on abandonment.
-        class Cursor < ::Enumerator
+        # Extended directly onto the root Enumerator returned by an upstream lazy
+        # method, preserving dup/clone without a secondary Enumerator wrapper.
+        module Root
           include DerivedHandoff
 
-          attr_reader :config
-
-          def initialize(raw_enum, span_name:, receiver:, target:, counts:, path:, attributes:)
-            @config = Config.new(raw_enum, span_name, receiver, target, counts, path, attributes, [])
-            @otel_firestore_root = self
-            @otel_firestore_state_slot = nil
-            super(&LazyRead.driver_proc(@config))
+          def dup
+            LazyRead.wrap(super, receiver: @otel_firestore_receiver)
           end
 
-          def initialize_copy(orig)
+          def initialize_clone(orig, **)
             super
-            @config = orig.config.dup_for_copy
             @otel_firestore_root = self
+            @otel_firestore_handoff_stack = []
             @otel_firestore_state_slot = nil
-            ::Enumerator.instance_method(:initialize).bind_call(self, &LazyRead.driver_proc(@config))
           end
 
-          def size = @config.raw_enum.size
-          def push_handoff(context, driver) = @config.push_handoff(context, driver)
-          def pop_handoff(entry) = @config.pop_handoff(entry)
+          def otel_firestore_push_handoff(context, driver)
+            entry = { context: context, driver: driver }
+            @otel_firestore_handoff_stack << entry
+            entry
+          end
 
-          def rewind
-            LazyRead.finish_driver_state(self)
-            @config.raw_enum.rewind
-            super
+          def otel_firestore_pop_handoff(entry)
+            @otel_firestore_handoff_stack.delete(entry)
+          end
+
+          def otel_firestore_consume_handoff
+            entry = @otel_firestore_handoff_stack.first
+            @otel_firestore_handoff_stack.clear
+            entry
           end
         end
 
         class << self
-          def wrap(enumerator, span_name:, receiver:, target:, counts:, path:, attributes:)
-            return enumerator unless enumerator.is_a?(::Enumerator)
-            return enumerator if enumerator.is_a?(Cursor)
+          def wrap(enumerator, receiver:)
+            return enumerator unless enumerator.is_a?(::Enumerator) && !enumerator.frozen?
+            return enumerator if enumerator.singleton_class.include?(Root)
 
-            Cursor.new(
-              enumerator,
-              span_name: span_name,
-              receiver: receiver,
-              target: target,
-              counts: counts,
-              path: path,
-              attributes: attributes
-            )
+            enumerator.instance_variable_set(:@otel_firestore_receiver, receiver)
+            enumerator.instance_variable_set(:@otel_firestore_root, enumerator)
+            enumerator.instance_variable_set(:@otel_firestore_handoff_stack, [])
+            enumerator.instance_variable_set(:@otel_firestore_state_slot, nil)
+            enumerator.extend(Root)
           end
 
-          def driver_proc(config)
-            proc { |yielder| drive(config, yielder) }
+          def with_enumerating(root)
+            previous = Thread.current[ENUMERATING]
+            return yield if previous.equal?(root)
+
+            Thread.current[ENUMERATING] = root
+            yield
+          ensure
+            Thread.current[ENUMERATING] = previous unless previous.equal?(root)
           end
 
-          def drive(config, yielder)
-            state = State.new(counts_attr: config.counts)
+          def consume_enumerating(receiver)
+            root = Thread.current[ENUMERATING]
+            return nil unless root && root.instance_variable_get(:@otel_firestore_receiver).equal?(receiver)
+
+            Thread.current[ENUMERATING] = nil
+            root
+          end
+
+          def traverse(root, span_name:, receiver:, target:, counts:, path:, attributes:)
+            state = State.new(counts_attr: counts)
             sentinel = Object.new
             ObjectSpace.define_finalizer(sentinel, finisher(state))
-            caller_context, slot = adopt_handoff(config, state)
+            caller_context, slot = adopt_handoff(root, state)
 
             with_active_state(state) do
               Context.with_current(caller_context) do
                 SpanRecorder.operation(
-                  config.span_name,
-                  receiver: config.receiver,
-                  target: config.target,
-                  path: config.path,
-                  attributes: config.attributes,
+                  span_name,
+                  receiver: receiver,
+                  target: target,
+                  path: path,
+                  attributes: attributes,
                   boundary: :operation
                 ) do |span, owned|
                   if owned
                     state.operation_span = span
-                    span.set_attribute(config.counts, 0) if config.counts
+                    span.set_attribute(counts, 0) if counts
                   end
-                  with_bypass(config.receiver) do
-                    config.raw_enum.each do |*values|
-                      state.record_yield!
-                      yield_from_operation(caller_context) { yielder.yield(*values) }
-                    end
-                  end
+                  yield(state, caller_context)
                 end
               end
             end
@@ -232,8 +226,8 @@ module OpenTelemetry
             state&.finish
           end
 
-          def adopt_handoff(config, state)
-            handoff = config.consume_handoff
+          def adopt_handoff(root, state)
+            handoff = root.otel_firestore_consume_handoff
             return [Context.current, nil] unless handoff
 
             [handoff[:context], attach_driver_state(handoff[:driver], state)]
@@ -307,24 +301,9 @@ module OpenTelemetry
 
           def suspend_state(&) = with_active_state(nil, &)
 
-          def with_bypass(receiver)
-            previous = Thread.current[BYPASS]
-            Thread.current[BYPASS] = receiver
-            yield
-          ensure
-            Thread.current[BYPASS] = previous
-          end
-
-          def consume_bypass?(receiver)
-            return false unless Thread.current[BYPASS].equal?(receiver)
-
-            Thread.current[BYPASS] = nil
-            true
-          end
-
           def decorate_derived(result, root, source)
             return result unless result.is_a?(::Enumerator) && !result.equal?(source) && !result.frozen?
-            return result if result.is_a?(Cursor) || result.singleton_class.include?(DerivedHandoff)
+            return result if result.singleton_class.include?(DerivedHandoff)
 
             result.instance_variable_set(:@otel_firestore_root, root)
             result.instance_variable_set(:@otel_firestore_state_slot, nil)
@@ -332,7 +311,7 @@ module OpenTelemetry
           end
 
           # Defined as module singleton methods so finalizer closures capture
-          # only the detached State or 1-element slot, never Cursor or Fiber.
+          # only the detached State or 1-element slot, never the Enumerator or Fiber.
           def finisher(state) = proc { state.finish }
           def slot_finisher(slot) = proc { slot[0]&.finish }
         end

@@ -96,7 +96,7 @@ module OpenTelemetry
                 LazyRead.yield_from_rpc(caller_context) { yielder.yield(response) }
               end
             ensure
-              span&.set_attribute('gcp.firestore.response_count', count)
+              span.set_attribute('gcp.firestore.response_count', count) if span&.recording?
             end
           end
         end

@@ -53,24 +53,29 @@ module OpenTelemetry
 
         def define_traced_method(method_name, span_name, lazy:, counts:, path:, target:, attributes:)
           define_method(method_name) do |*args, **kwargs, &block|
-            return super(*args, **kwargs, &block) if LazyRead.consume_bypass?(self)
-
             lazy_call = lazy && (lazy == true || lazy.call(*args))
+            return LazyRead.wrap(super(*args, **kwargs, &block), receiver: self) if block.nil? && lazy_call
+
             name = span_name.is_a?(String) ? span_name : span_name.call(*args)
             extra = attributes.respond_to?(:call) ? attributes.call(*args, **kwargs) : attributes
             subject = target && !args.empty? ? args.first : self
             record_path = path.respond_to?(:call) ? path.call(*args) : path
 
-            if block.nil? && lazy_call
-              return LazyRead.wrap(
-                super(*args, **kwargs, &block),
+            if lazy_call && (root = LazyRead.consume_enumerating(self))
+              return LazyRead.traverse(
+                root,
                 span_name: name,
                 receiver: self,
                 target: subject,
                 counts: counts,
                 path: record_path,
                 attributes: extra
-              )
+              ) do |state, caller_context|
+                super(*args, **kwargs) do |*yielded|
+                  state.record_yield!
+                  LazyRead.yield_from_operation(caller_context) { block.call(*yielded) }
+                end
+              end
             end
 
             SpanRecorder.operation(name, receiver: self, target: subject, path: record_path, attributes: extra) do |span, owned|
