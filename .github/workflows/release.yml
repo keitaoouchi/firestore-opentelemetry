@@ -232,9 +232,19 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Downloaded by name: without one, download-artifact puts a lone artifact's files
+      # straight into the path, so the layout would differ between php/ (notes only) and
+      # the packages that also have a dist.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: artifacts/
+          name: release-notes
+          path: notes/
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.prepare.outputs.package != 'php'
+        with:
+          name: dist
+          path: dist/
 
       - name: Create the GitHub Release
         env:
@@ -248,8 +258,8 @@ jobs:
           flags=()
           [ "$PRERELEASE" = true ] && flags+=(--prerelease)
           files=()
-          [ -d artifacts/dist ] && files=(artifacts/dist/*)
+          [ -d dist ] && files=(dist/*)
           gh release create "$TAG" "${files[@]}" "${flags[@]}" \
             --verify-tag \
             --title "$PACKAGE v$VERSION" \
-            --notes-file artifacts/release-notes/release-notes.md
+            --notes-file notes/release-notes.md
