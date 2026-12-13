@@ -53,7 +53,17 @@ final class FirestoreComponentProvider implements ComponentProvider
             ->children()
                 ->enumNode('rpc_spans')->values(array_column(RpcSpans::cases(), 'value'))->defaultValue(RpcSpans::Span->value)->end()
                 ->booleanNode('record_document_paths')->defaultFalse()->end()
-                ->scalarNode('peer_service')->defaultNull()->end()
+                ->scalarNode('peer_service')
+                    ->defaultNull()
+                    ->beforeNormalization()
+                        ->ifTrue(static fn(mixed $value): bool => $value === '')
+                        ->then(static fn(): mixed => null)
+                    ->end()
+                    ->validate()
+                        ->ifTrue(static fn(mixed $value): bool => $value !== null && !is_string($value))
+                        ->thenInvalid('peer_service must be a string or null.')
+                    ->end()
+                ->end()
             ->end();
 
         return $node;

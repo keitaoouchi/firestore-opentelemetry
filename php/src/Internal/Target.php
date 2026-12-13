@@ -19,6 +19,7 @@ final class Target
     public const DEFAULT_HOST = 'firestore.googleapis.com:443';
 
     private const DATABASE = '~projects/(?<project>[^/]+)/databases/(?<database>[^/]+)~';
+    private const SCHEME = '~^https?://~i';
 
     /** @var ?WeakMap<GapicClient, string> */
     private static ?WeakMap $hosts = null;
@@ -29,16 +30,58 @@ final class Target
         public readonly ?string $host,
     ) {}
 
+    /** Normalizes an endpoint to the host:port format used by gRPC channels. */
+    public static function normalizeHost(?string $host): ?string
+    {
+        if ($host === null || $host === '') {
+            return null;
+        }
+        $cleaned = explode('/', (string) preg_replace(self::SCHEME, '', $host), 2)[0];
+        if ($cleaned === '') {
+            return null;
+        }
+        if (str_starts_with($cleaned, '[')) {
+            $parts = explode(']', $cleaned, 2);
+
+            return isset($parts[1]) && str_starts_with($parts[1], ':') ? $cleaned : "{$cleaned}:443";
+        }
+        if (substr_count($cleaned, ':') > 1) {
+            return "[{$cleaned}]:443";
+        }
+
+        return str_contains($cleaned, ':') ? $cleaned : "{$cleaned}:443";
+    }
+
     /** Remembers the endpoint a generated client was created with. */
     public static function rememberHost(GapicClient $client, string $host): void
     {
+        $normalized = self::normalizeHost($host);
+        if ($normalized === null) {
+            return;
+        }
         self::$hosts ??= new WeakMap();
-        self::$hosts[$client] = $host;
+        self::$hosts[$client] = $normalized;
     }
 
     public static function hostOf(?object $client): ?string
     {
-        return $client instanceof GapicClient ? (self::$hosts[$client] ?? null) : null;
+        if (!$client instanceof GapicClient) {
+            return null;
+        }
+        if (self::$hosts !== null && isset(self::$hosts[$client])) {
+            return self::$hosts[$client];
+        }
+        $transport = Peek::property($client, 'transport');
+        if (!is_object($transport)) {
+            return null;
+        }
+        $hostname = Peek::property($transport, 'hostname');
+        $normalized = is_string($hostname) ? self::normalizeHost($hostname) : null;
+        if ($normalized !== null) {
+            self::rememberHost($client, $normalized);
+        }
+
+        return $normalized;
     }
 
     /**

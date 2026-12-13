@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace OpenTelemetry\Contrib\Instrumentation\Firestore\Internal;
 
 use Google\Cloud\Core\Iterator\ItemIterator;
+use Google\Cloud\Core\Iterator\PageIterator;
+use Iterator;
 
 /**
  * An ItemIterator whose page fetches run inside an operation span.
@@ -12,7 +14,7 @@ use Google\Cloud\Core\Iterator\ItemIterator;
  * listDocuments() and collections() return an ItemIterator and fetch pages
  * only when it is iterated. This takes the place of the returned iterator,
  * so callers still get an ItemIterator, and ends the span when the items
- * run out or the iterator is released.
+ * run out, the iterator is rewound, or the last session view is released.
  *
  * @internal
  * @template T
@@ -20,6 +22,9 @@ use Google\Cloud\Core\Iterator\ItemIterator;
  */
 final class TracedItemIterator extends ItemIterator
 {
+    /** @var ?Iterator<mixed, mixed> */
+    private ?Iterator $pages = null;
+
     /**
      * @param ItemIterator<T> $inner
      */
@@ -35,16 +40,23 @@ final class TracedItemIterator extends ItemIterator
     }
 
     #[\Override]
-    public function iterateByPage()
+    public function iterateByPage(): Iterator
     {
-        return $this->inner->iterateByPage();
+        if ($this->pages !== null) {
+            return $this->pages;
+        }
+        $inner = $this->inner->iterateByPage();
+
+        return $this->pages = $inner instanceof PageIterator ? new TracedPageIterator($inner, $this->span) : $inner;
     }
 
     #[\Override]
     #[\ReturnTypeWillChange]
     public function rewind()
     {
-        return $this->span->step(fn() => $this->inner->rewind());
+        $this->span->reset();
+
+        return $this->inner->rewind();
     }
 
     #[\Override]

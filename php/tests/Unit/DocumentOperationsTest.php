@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace OpenTelemetry\Tests\Contrib\Instrumentation\Firestore\Unit;
 
+use Google\ApiCore\Call;
 use Google\Cloud\Core\Exception\NotFoundException;
+use Google\Cloud\Firestore\V1\CommitRequest;
+use Google\Cloud\Firestore\V1\CommitResponse;
 use Google\Rpc\Code;
+use GuzzleHttp\Promise\Create;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
+use OpenTelemetry\Contrib\Instrumentation\Firestore\Internal\RpcMiddleware;
 use OpenTelemetry\Tests\Contrib\Instrumentation\Firestore\FakeTransport;
 use OpenTelemetry\Tests\Contrib\Instrumentation\Firestore\TestCase;
 
@@ -116,6 +121,26 @@ final class DocumentOperationsTest extends TestCase
         $tracer->spanBuilder('after')->startSpan()->end();
 
         self::assertFalse($this->span('after')->getParentContext()->isValid());
+    }
+
+    public function test_rpc_middleware_handles_slashless_method_and_string_rejection(): void
+    {
+        $middleware = new RpcMiddleware(
+            static fn(): mixed => Create::rejectionFor('transport closed'),
+            'firestore.googleapis.com:443',
+        );
+        $request = (new CommitRequest())->setDatabase('projects/test-project/databases/(default)');
+        $call = new Call('Commit', CommitResponse::class, $request);
+
+        try {
+            $middleware($call, [])->wait();
+            self::fail('expected rejection exception');
+        } catch (\Throwable) {
+        }
+
+        $span = $this->span('Commit');
+        self::assertSame(StatusCode::STATUS_ERROR, $span->getStatus()->getCode());
+        self::assertNotEmpty($span->getEvents());
     }
 
     /**
