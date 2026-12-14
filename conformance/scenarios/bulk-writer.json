@@ -1,5 +1,5 @@
 {
-  "description": "Writes enqueued from three spans, committed in one batch on a background thread (I8).",
+  "description": "BulkWriter emits BatchWrite RPC spans without BulkWriter.Commit operation spans (I2, I5).",
   "steps": [
     {"do": "bulk", "writes": [
       {"path": "cities/a", "app_span": "first"},

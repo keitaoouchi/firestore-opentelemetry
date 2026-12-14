@@ -12,9 +12,9 @@ DocumentReference.Set          (internal)  operation span: one per public API ca
 ```
 
 Here is one request of the [example checkout service](examples) in Grafana Tempo: a query, a
-transaction that Firestore aborts and the client retries, BulkWriter batches sent from worker
-threads, an aggregation query, and a write batch. `docker compose up` in [`examples/`](examples)
-reproduces it with the Firestore emulator.
+transaction that Firestore aborts and the client retries, an aggregation query, and a write
+batch (`BulkWriter` emits independent `BatchWrite` RPC spans from its worker threads).
+`docker compose up` in [`examples/`](examples) reproduces it with the Firestore emulator.
 
 ![A checkout trace in Grafana Tempo](examples/screenshots/checkout-trace.png)
 
@@ -55,9 +55,9 @@ of `main`:
 
 The [Release](.github/workflows/release.yml) workflow checks that the tag is on `main` and
 matches the package's version, publishes the Ruby gem to RubyGems.org or the Python package
-to PyPI through trusted publishing (no stored API tokens), and creates a GitHub Release with
-the changelog section. For PHP, the Split workflow pushes the tag to the mirror, and Packagist
-picks it up from there.
+to PyPI through trusted publishing (no stored API tokens), mirrors the tag (`v<version>`) to
+that package's mirror repository (from which Packagist picks up PHP releases), and creates a
+GitHub Release with the changelog section.
 
 ## CI
 
@@ -85,13 +85,13 @@ RPC span, whether or not its operation gets one.
 | Operation span | Ruby | Python | PHP |
 |---|---|---|---|
 | `DocumentReference.Get` / `.Create` / `.Set` / `.Update` / `.Delete` | ✓ | ✓ | ✓ |
-| `DocumentReference.ListCollections` | ✓ | ✓ | ✓ |
-| `CollectionReference.Add` / `.ListDocuments` | ✓ | ✓ | ✓ |
+| `DocumentReference.ListCollections` | ✓ | ✓ | RPC span only (`ListCollectionIds`) |
+| `CollectionReference.Add` | ✓ | ✓ | ✓ |
+| `CollectionReference.ListDocuments` | ✓ | ✓ | RPC span only (`ListDocuments`) |
 | `Query.Get` | ✓ | ✓ | ✓ |
 | `AggregationQuery.Get` | ✓ | ✓ | ✓ |
 | `PartitionQuery` | ✓ | ✓ | no such API |
 | `Batch.Commit` | ✓ | ✓ | ✓ |
-| `BulkWriter.Commit` | ✓ | ✓ | ✓ |
 | `Transaction.Run` | ✓ | ✓ | ✓ |
 | `Transaction.Get.Document` / `.Query` / `.Documents` / `.AggregationQuery` | ✓ | ✓ | ✓ |
 | `Transaction.Commit` / `.Rollback` | ✓ | ✓ | ✓ |
@@ -100,6 +100,8 @@ These get RPC spans only:
 
 | Operation | Why | Ruby | Python | PHP |
 |---|---|---|---|---|
+| `BulkWriter` | Avoids monkey-patching private batch internals and cross-thread context injection | `BatchWrite` | `BatchWrite` | `BatchWrite` |
+| PHP lazy `collections()` / `listDocuments()` | Avoids wrapping `ItemIterator` without calling its parent constructor | — | — | `ListCollectionIds` / `ListDocuments` |
 | Vector queries (`find_nearest`) | Neither client names them | no such API | `RunQuery` | no such API |
 | Pipelines | Only the Java client names them (`Pipeline.Execute`) | no such API | `ExecutePipeline` | no such API |
 

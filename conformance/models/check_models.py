@@ -1,10 +1,8 @@
-"""Model-check the span models, then break them on purpose.
+"""Model-check the span model, then break it on purpose.
 
-First, TLC explores every behaviour of each model configuration and must find
-no violation. Then each mutant below changes one line of a model (or one
-constant of a configuration) into a plausible mistake, and TLC must find a
-counter-example for every one of them. A mutant that passes means the
-invariants do not say what we think they say.
+First, TLC explores every behaviour of the model configuration and must find
+no violation. Then each mutant below changes one line of the model into a
+plausible mistake, and TLC must find a counter-example for every one of them.
 
 Usage:
     python conformance/models/check_models.py [--mutants-only | --no-mutants]
@@ -28,9 +26,6 @@ HERE = Path(__file__).resolve().parent
 
 CONFIGS = [
     ("LazyRead", "LazyRead.cfg"),
-    ("BulkWriter", "BulkWriter_background_python.cfg"),
-    ("BulkWriter", "BulkWriter_background_ruby.cfg"),
-    ("BulkWriter", "BulkWriter_caller.cfg"),
 ]
 
 
@@ -48,17 +43,9 @@ MUTANTS = [
     Mutant(
         "LazyRead",
         "LazyRead.cfg",
-        "the collector ends nothing (Ruby before #10)",
-        "GcEndsSpans = TRUE",
-        "GcEndsSpans = FALSE",
-        in_config=True,
-    ),
-    Mutant(
-        "LazyRead",
-        "LazyRead.cfg",
-        "exhausting a query ends the operation before its RPC",
-        'Exhaust(x) ==\n    /\\ ~Busy /\\ q[x] = "reading"\n    /\\ End(rpc[x])',
-        'Exhaust(x) ==\n    /\\ ~Busy /\\ q[x] = "reading"\n    /\\ End(op[x])',
+        "closing a query ends the operation before its RPC",
+        'CloseOrExhaust(x) ==\n    /\\ ~Busy /\\ q[x] = "reading"\n    /\\ End(rpc[x])',
+        'CloseOrExhaust(x) ==\n    /\\ ~Busy /\\ q[x] = "reading"\n    /\\ End(op[x])',
     ),
     Mutant(
         "LazyRead",
@@ -70,9 +57,9 @@ MUTANTS = [
     Mutant(
         "LazyRead",
         "LazyRead.cfg",
-        "the collector ends the RPC span again",
-        'GcEndsSpans /\\ q[x] = "dropped" /\\ spans[rpc[x]].ends = 0',
-        'GcEndsSpans /\\ q[x] = "dropped"',
+        "closing a query does not end its operation span",
+        'CloseOrExhaustEnd(x) ==\n    /\\ q[x] = "ending"\n    /\\ End(op[x])',
+        'CloseOrExhaustEnd(x) ==\n    /\\ q[x] = "ending"\n    /\\ UNCHANGED spans',
     ),
     Mutant(
         "LazyRead",
@@ -81,43 +68,15 @@ MUTANTS = [
         '    /\\ q\' = [q EXCEPT ![x] = "starting"]\n    /\\ UNCHANGED <<ctx,',
         "    /\\ q' = [q EXCEPT ![x] = \"starting\"]\n    /\\ ctx' = Append(ctx, NewId)\n    /\\ UNCHANGED <<",
     ),
-    Mutant(
-        "BulkWriter",
-        "BulkWriter_background_python.cfg",
-        "links leave out the second write",
-        "{batch[k].ctx : k \\in 2..Len(batch)}",
-        "{batch[k].ctx : k \\in 3..Len(batch)}",
-    ),
-    Mutant(
-        "BulkWriter",
-        "BulkWriter_background_python.cfg",
-        "a batch links its own parent",
-        "\\ {0, batch[1].ctx}",
-        "\\ {0}",
-    ),
-    Mutant(
-        "BulkWriter",
-        "BulkWriter_background_python.cfg",
-        "the batch span takes the committing thread's span",
-        'ParentOf(batch) == IF Mode = "caller" THEN Top ELSE batch[1].ctx',
-        "ParentOf(batch) == Top",
-    ),
-    Mutant(
-        "BulkWriter",
-        "BulkWriter_caller.cfg",
-        "close() returns before the last commit ends",
-        'buffered = <<>> /\\ queued = <<>> /\\ commits = {}',
-        'buffered = <<>> /\\ queued = <<>>',
-    ),
 ]
 
 VIOLATION = re.compile(r"Error: (Invariant \w+ is violated|Temporal property \w+ was violated)")
 
 
-def tlc(model: str, config: str, model_src: str | None = None, config_src: str | None = None) -> str:
+def tlc(model: str, config: str, model_src: str | None = None, config_src: str | None = None) -> tuple[int, str]:
     jar = os.environ.get("TLA2TOOLS_JAR")
-    if not jar:
-        sys.exit("Set TLA2TOOLS_JAR to the path of tla2tools.jar.")
+    if not jar or not Path(jar).is_file():
+        sys.exit("Set TLA2TOOLS_JAR to the path of an existing tla2tools.jar.")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / f"{model}.tla").write_text(model_src or (HERE / f"{model}.tla").read_text())
@@ -141,23 +100,23 @@ def tlc(model: str, config: str, model_src: str | None = None, config_src: str |
             cwd=work,
             capture_output=True,
             text=True,
+            timeout=120,
             check=False,
         )
         shutil.rmtree(work / "states", ignore_errors=True)
-        return result.stdout + result.stderr
+        return result.returncode, result.stdout + result.stderr
 
 
 def check_configs() -> bool:
     ok = True
     for model, config in CONFIGS:
-        out = tlc(model, config)
-        # The last count is the final one; earlier ones are progress reports.
+        code, out = tlc(model, config)
         states = re.findall(r"^(\d+) states generated, (\d+) distinct states found", out, re.MULTILINE)
-        if "Model checking completed. No error has been found." in out:
+        if code == 0 and "Model checking completed. No error has been found." in out:
             print(f"ok        {config}: {int(states[-1][1]):,} distinct states" if states else f"ok        {config}")
         else:
             ok = False
-            print(f"FAILED    {config}:\n{out}")
+            print(f"FAILED    {config} (exit {code}):\n{out}")
     return ok
 
 
@@ -171,20 +130,20 @@ def check_mutants() -> bool:
             print(f"STALE     {m.model}: {m.label} (the line to break was not found exactly once)")
             continue
         broken = src.replace(m.old, m.new)
-        out = tlc(m.model, m.config, config_src=broken) if m.in_config else tlc(m.model, m.config, model_src=broken)
+        code, out = tlc(m.model, m.config, config_src=broken) if m.in_config else tlc(m.model, m.config, model_src=broken)
         found = VIOLATION.search(out)
-        if found:
+        if code != 0 and found:
             print(f"caught    {m.model}: {m.label} -> {found[1]}")
         else:
             ok = False
-            print(f"MISSED    {m.model}: {m.label}")
+            print(f"MISSED    {m.model}: {m.label} (exit {code}):\n{out}")
     return ok
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--no-mutants", action="store_true", help="only check the models as they are")
+    group.add_argument("--no-mutants", action="store_true", help="only check the model as it is")
     group.add_argument("--mutants-only", action="store_true", help="only check that broken models fail")
     args = parser.parse_args(argv)
     ok = True

@@ -33,7 +33,7 @@ use OpenTelemetry\SDK\Trace\SpanProcessorInterface;
 use OpenTelemetry\SDK\Trace\TracerProvider;
 use OpenTelemetry\Tests\Contrib\Instrumentation\Firestore\FakeTransport;
 
-require getcwd() . '/vendor/autoload.php';
+require dirname(__DIR__, 3) . '/php/vendor/autoload.php';
 
 const APP_SCOPE = 'conformance';
 
@@ -148,7 +148,11 @@ final class Runner
         $this->tracer = $provider->getTracer(APP_SCOPE);
         $registry = new ConfigurationRegistry();
         $registry->add(new FirestoreConfiguration());
-        $times = ['normal' => 1, 'uninstrumented' => 0, 'double' => 2][$mode];
+        $modes = ['normal' => 1, 'uninstrumented' => 0, 'double' => 2];
+        if (!array_key_exists($mode, $modes)) {
+            throw new InvalidArgumentException("Unknown mode: $mode");
+        }
+        $times = $modes[$mode];
         for ($i = 0; $i < $times; $i++) {
             (new FirestoreInstrumentation())->register(
                 new ExtensionHookManager(),
@@ -250,13 +254,10 @@ final class Runner
 
                 return null;
             case 'fail_next':
-                $rpc = $step['rpc'];
-                $failOnce = function () use ($rpc) {
-                    unset($this->handlers[$rpc]);
-
-                    return FakeTransport::error(Code::PERMISSION_DENIED, 'injected by the scenario');
-                };
-                $this->transport->on($rpc, Closure::bind($failOnce, $this->transport, FakeTransport::class));
+                $this->transport->failNext(
+                    $step['rpc'],
+                    FakeTransport::error(Code::PERMISSION_DENIED, 'injected by the scenario'),
+                );
 
                 return null;
             case 'doc.get':
@@ -319,12 +320,19 @@ final class Runner
         return $db->runTransaction(static function (Transaction $tx) use ($db, $steps): array {
             $results = [];
             foreach ($steps as $step) {
-                $results[] = match ($step['do']) {
-                    'tx.get' => $tx->snapshot($db->document($step['path']))->exists(),
-                    'tx.set' => (bool) $tx->set($db->document($step['path']), ['n' => 1]) && false,
-                    'tx.fail' => throw new InvalidArgumentException('raised by the scenario'),
-                    default => throw new Unsupported($step['do']),
-                };
+                switch ($step['do']) {
+                    case 'tx.get':
+                        $results[] = $tx->snapshot($db->document($step['path']))->exists();
+                        break;
+                    case 'tx.set':
+                        $tx->set($db->document($step['path']), ['n' => 1]);
+                        $results[] = null;
+                        break;
+                    case 'tx.fail':
+                        throw new InvalidArgumentException('raised by the scenario');
+                    default:
+                        throw new Unsupported($step['do']);
+                }
             }
 
             return $results;
@@ -343,10 +351,11 @@ final class Runner
         $record['batch_thread'] = 'caller';
         foreach ($writes as $write) {
             $this->appSpan($write['app_span'] ?? null, function () use ($writer, $write, &$record): void {
+                $before = self::current();
                 $at = $this->clock->tick();
                 $writer->set($this->db->document($write['path']), ['n' => 1]);
                 $record['writes'][] = [
-                    'current' => self::current(),
+                    'current' => $before,
                     'path' => $write['path'],
                     'at' => $at,
                     'start' => $at,

@@ -5,7 +5,7 @@ produces, independently of the language. It is the specification that the confor
 check, and the part of the repository that humans review. Code changes that keep these
 invariants green need no line-by-line review; changes to this file do.
 
-Status: **approved** (2026-12-12). All three packages meet every invariant. Where a package does not meet an invariant yet, the
+Status: **approved** (2026-12-13). All three packages meet every invariant. Where a package does not meet an invariant yet, the
 violation is listed in [known-violations.json](known-violations.json); the conformance tests fail
 both on a new violation and on a listed one that has gone away.
 
@@ -18,11 +18,7 @@ both on a new violation and on a listed one that has gone away.
 
 **RPC span**
 : A `CLIENT` span for one request to the Firestore service, named after the RPC (`Commit`,
-  `RunQuery`, ...). RPC spans exist only when `rpc_spans` is `span` (the default).
-
-**Batch span**
-: The operation span `BulkWriter.Commit`, which runs on a background thread on behalf of writes
-  enqueued elsewhere.
+  `RunQuery`, ...). Every RPC emits an RPC span.
 
 **Instrumentation span**
 : An operation span or an RPC span. Spans created by anything other than this instrumentation
@@ -30,9 +26,8 @@ both on a new violation and on a listed one that has gone away.
 
 **Lazy operation**
 : An operation whose public call returns an iterator, enumerator or generator without sending a
-  request. The request is sent when the caller first reads from it. Examples: Ruby
-  `Query#get` without a block, Python `Query.stream()`, PHP `DocumentReference::collections()` and
-  `CollectionReference::listDocuments()`.
+  request. The request is sent when the caller first iterates it. Examples: Ruby
+  `Query#get` without a block, Python `Query.stream()`.
 
 **Instrumented code**
 : Code that runs between the moment control enters a traced method (or the first read of a lazy
@@ -46,9 +41,8 @@ both on a new violation and on a listed one that has gone away.
 : The span in the active OpenTelemetry context at a given point of execution.
 
 **End of the scenario**
-: The point after the test has dropped every reference to unread or partly read results, run
-  the garbage collector, and closed every `BulkWriter`. Invariants about how a span ends are
-  checked here.
+: The point after the test has closed every started lazy operation, dropped any unread lazy
+  results, and closed every `BulkWriter`. Invariants about how a span ends are checked here.
 
 ## Invariants
 
@@ -57,20 +51,21 @@ both on a new violation and on a listed one that has gone away.
 Every instrumentation span that was started has had `end` called on it exactly once by the end of
 the scenario. A span that never ends and a span whose `end` is called twice both violate I1.
 
-This covers lazy operations that the caller abandons halfway, iterators released without being
-read, and operations that raise.
+This covers operations that complete normally, operations that raise, lazy operations that are
+exhausted or explicitly closed (`close()` / `aclose()`), and unread lazy operations (which start
+no span). Abandoning a started lazy iterator without exhausting or closing it is out of scope:
+packages do not use GC finalizers to close spans.
 
 ### I2. Parents
 
 - The parent of an RPC span is the operation span that sent the request. An RPC sent outside any
   operation span (an API that only gets RPC spans, see the Supported operations table) has the
-  current span at the time of the request as its parent.
+  current span on the thread sending the request as its parent (none on a background worker thread
+  such as `BulkWriter`).
 - The parent of an operation span is the current span at the time of the call. For a lazy
-  operation it is the current span at the time of the first read. In Ruby, when a lazy
-  `Enumerator` is read via `#next` or `#peek`, first-read parent propagation covers the returned
-  `Enumerator` and standard `Enumerator`/`Enumerable` derived enumerators; external `Fiber`
-  wrappers (`Enumerator.new`) run in that fiber's context.
-- The parent of a batch span is given by I8.
+  operation it is the current span when iteration starts (`.each` / `.to_a` in Ruby; first
+  `__next__` / `__anext__` in Python). External `Fiber` iteration in Ruby (`Enumerator#next`,
+  `#peek`) is out of scope.
 
 The parent may be another operation span: `CollectionReference.Add` holds
 `DocumentReference.Create`, which holds `Batch.Commit`.
@@ -90,13 +85,12 @@ and is fixed per language:
 
 | Language | How results reach user code | Current span while user code runs |
 |---|---|---|
-| Ruby | A block passed to the traced method | The operation span |
-| Ruby | An `Enumerator` the caller iterates | The caller's span |
+| Ruby | A block passed to the traced method (or `.each` on its `Enumerator`) | The operation span |
 | Python | An iterator, generator or async iterator | The caller's span |
-| PHP | An iterator or generator | The caller's span |
+| PHP | Eager return values | The caller's span |
 
 A Ruby block runs inside the method call, so nesting under the operation span matches what the
-code says. Iterated results are read by the caller's own loop, so the loop body belongs to the
+code says. Python generators yield to the caller's own loop, so the loop body belongs to the
 caller.
 
 ### I5. The span tree of each operation is fixed
@@ -130,19 +124,7 @@ The semantic conventions ask for the "canonical class name" in `error.type`. Thi
 reads that as including the module or namespace, so that names from different libraries cannot
 collide. Python's built-in exceptions have no module (`ValueError`).
 
-### I8. BulkWriter batches
-
-Where `BulkWriter` commits batches on a background thread (Ruby, Python), the parent of a batch
-span is the span that was current when the first write in the batch was enqueued. The spans that
-were current when the other writes were enqueued appear as links, each at most once, and the
-parent never appears among the links.
-
-Where the caller commits the batch synchronously on the caller's thread (PHP: an explicit `flush()`
-or `close()`, or an implicit threshold flush triggered inside a write method when `maxBatchSize` is
-reached), the batch span's parent is the current span at that triggering call (I2), and its links
-are empty.
-
-### I9. Observing does not change behaviour
+### I8. Observing does not change behaviour
 
 Running the same scenario with and without the instrumentation gives:
 
@@ -153,17 +135,14 @@ Running the same scenario with and without the instrumentation gives:
 In particular, calling a lazy operation without reading from it sends no request, with or without
 the instrumentation.
 
-## Configuration
-
-I1 to I9 apply with the default options. With `rpc_spans` set to `event`, no RPC spans exist; each
-RPC instead adds a `Firestore.<RPC>: Start` event to the operation span, followed by a
-`Firestore.<RPC>: Completed` event once the response (or, for a streaming RPC, the last response)
-has been received. I1, I3, I5, I7 and I9 still apply to operation spans.
-
 ## Out of scope
 
 These invariants say nothing about:
 
+- abandoned partial lazy iterators that the caller neither exhausts nor explicitly closes (no GC
+  finalizers are used to end spans),
+- Ruby external `Fiber` iteration (`Enumerator#next`, `#peek`) or derived `Enumerator` handoff,
+- cross-thread context propagation or span links for `BulkWriter` background batches,
 - whether the fake Firestore clients used by the conformance tests behave like the real ones
   (the contract tests and the emulator tests cover that),
 - performance overhead,

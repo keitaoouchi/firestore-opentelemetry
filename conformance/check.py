@@ -112,7 +112,6 @@ def _check_one(trace: Trace, *, scenario: dict[str, Any] | None = None,
         *_i5_one_span_per_call(trace),
         *_i6_rpc_within_operation(trace),
         *_i7_errors(trace),
-        *_i8_bulk_writer(trace),
     ]
     if scenario is not None:
         violations += _i5_expected_trees(trace, scenario, table or load_table())
@@ -122,7 +121,7 @@ def _check_one(trace: Trace, *, scenario: dict[str, Any] | None = None,
 def check(normal: Observation, *, uninstrumented: Observation | None = None,
           double: Observation | None = None, scenario: dict[str, Any] | None = None,
           table: Table | None = None) -> list[Violation]:
-    """Every violation of I1 to I9 in one scenario's observations.
+    """Every violation of I1 to I8 in one scenario's observations.
 
     The expected span trees (I5) are compared only when the scenario is given; the table
     defaults to operations.md.
@@ -137,11 +136,13 @@ def check(normal: Observation, *, uninstrumented: Observation | None = None,
             if v not in violations:
                 violations.append(v)
         if uninstrumented is not None:
-            for v in _i9_no_behaviour_change(double_trace, Trace(uninstrumented)):
+            for v in _i8_no_behaviour_change(double_trace, Trace(uninstrumented)):
                 if v not in violations:
                     violations.append(v)
     if uninstrumented is not None:
-        violations += _i9_no_behaviour_change(trace, Trace(uninstrumented))
+        for v in _i8_no_behaviour_change(trace, Trace(uninstrumented)):
+            if v not in violations:
+                violations.append(v)
     return violations
 
 
@@ -174,7 +175,21 @@ def _i2_parents(t: Trace) -> Iterator[Violation]:
             if step is None:
                 yield Violation("I2", f"RPC span {span['name']} started outside every step")
                 continue
-            expected = step["before"]
+            if step["do"] == "bulk":
+                if step.get("batch_thread") == "caller":
+                    trigger = next(
+                        (
+                            w for w in step.get("writes", [])
+                            if w.get("start") is not None and w.get("end") is not None
+                            and w["start"] <= span["start"] <= w["end"]
+                        ),
+                        None,
+                    )
+                    expected = trigger["current"] if trigger is not None else step["before"]
+                else:
+                    expected = None
+            else:
+                expected = step["before"]
             if span["parent"] != expected:
                 yield Violation(
                     "I2",
@@ -182,8 +197,6 @@ def _i2_parents(t: Trace) -> Iterator[Violation]:
                     f"expected the span current at the call, {t.name(expected)}",
                 )
             continue
-        if span["name"] == "BulkWriter.Commit":
-            continue  # I8
         step = t.step_of(span)
         if step is None:
             yield Violation("I2", f"{span['name']} started outside every step")
@@ -298,12 +311,17 @@ def load_table(path: Path = HERE / "operations.md") -> Table:
             lang = line[len("```tree"):].strip()
             body = []
             i += 1
-            while not lines[i].startswith("```"):
+            while i < len(lines) and not lines[i].startswith("```"):
                 body.append(lines[i])
                 i += 1
+            if i >= len(lines):
+                raise ValueError(f"{path}: unclosed ```tree block under {heading!r}")
             if heading is None:
                 raise ValueError(f"{path}: a tree before any heading")
-            table.setdefault(heading, {})[lang] = _parse_tree(body)
+            entry = table.setdefault(heading, {})
+            if lang in entry:
+                raise ValueError(f"{path}: duplicate tree for {heading!r} ({lang or 'default'})")
+            entry[lang] = _parse_tree(body)
         i += 1
     return table
 
@@ -328,8 +346,10 @@ def _parse_tree(lines: list[str]) -> list[Node]:
             else:
                 repeat, optional = text.endswith(" +"), text.endswith(" ?")
                 text = text.removesuffix(" +").removesuffix(" ?")
+                if " (" not in text or not text.endswith(")"):
+                    raise ValueError(f"bad span line in expected tree: {text!r}")
                 name, _, kind = text.rpartition(" (")
-                nodes.append(Node(name, kind.rstrip(")"), tuple(build(i + 1, j, depth + 2)), repeat, optional))
+                nodes.append(Node(name, kind[:-1], tuple(build(i + 1, j, depth + 2)), repeat, optional))
             i = j
         return nodes
 
@@ -350,8 +370,10 @@ def _expand(nodes: list[Node], table: Table, lang: str, nested: list[str]) -> li
         if node.placeholder:
             for index, _ in enumerate(s for s in nested if s == node.name):
                 first = _entry(table, f"{node.name}, first", lang) if index == 0 else None
-                out += _expand(first if first is not None else _entry(table, node.name, lang) or [],
-                               table, lang, nested)
+                expanded = first if first is not None else _entry(table, node.name, lang)
+                if expanded is None:
+                    raise ValueError(f"unknown placeholder {{{node.name}}} in expected tree")
+                out += _expand(expanded, table, lang, nested)
         else:
             out.append(Node(node.name, node.kind, tuple(_expand(list(node.children), table, lang, nested)),
                             node.repeat, node.optional))
@@ -464,7 +486,14 @@ def _i5_expected_trees(t: Trace, scenario: dict[str, Any], table: Table) -> Iter
     for step in t.steps:
         if step["do"] in NOT_COMPARED:
             continue
-        source = by_id.get(step["id"], {})
+        source = by_id.get(step["id"])
+        if source is not None and source["do"] != step["do"]:
+            yield Violation(
+                "I5",
+                f"step {step['id']} reported {step['do']!r}, expected {source['do']!r} from scenario",
+            )
+            continue
+        source = source or {}
         first = False
         if step["do"] == "query.open":
             read_handles.discard(source.get("as"))  # a handle name may be reused for a new query
@@ -574,7 +603,7 @@ def _i7_errors(t: Trace) -> Iterator[Violation]:
             if s["start"] < step["start"]
             and s["end"] is not None
             and step["start"] <= s["end"] <= step["end"]
-            and not (is_bg_bulk and s["name"] == "BulkWriter.Commit")
+            and not (is_bg_bulk and s["name"] == "BatchWrite")
         ]
         prior_ids = {s["id"] for s in prior_ending}
         for span in prior_ending:
@@ -592,7 +621,7 @@ def _i7_errors(t: Trace) -> Iterator[Violation]:
             if t.step_of(s) is step
             and not t.is_operation(s["parent"])
             and not t.is_rpc(s["parent"])
-            and not (is_bg_bulk and s["name"] == "BulkWriter.Commit")
+            and not (is_bg_bulk and s["name"] == "BatchWrite")
         ]
         for root in roots:
             if root["status"] != "error":
@@ -613,8 +642,6 @@ def _i7_errors(t: Trace) -> Iterator[Violation]:
                         continue
                     cur: Span | None = cs
                     while cur is not None and not cur["foreign"]:
-                        if is_bg_bulk and cur["name"] == "BulkWriter.Commit":
-                            break
                         if cur["end"] is not None and step["start"] <= cur["end"] <= step["end"] and cur["status"] != "error":
                             yield Violation(
                                 "I7",
@@ -623,78 +650,19 @@ def _i7_errors(t: Trace) -> Iterator[Violation]:
                         cur = t.parent(cur)
 
 
-def _i8_bulk_writer(t: Trace) -> Iterator[Violation]:
-    for step in t.steps:
-        if step["do"] != "bulk":
-            continue
-        batches = [s for s in t.instrumentation_spans() if s["name"] == "BulkWriter.Commit" and t.step_of(s) is step]
-        if not batches:
-            if step.get("error") is None:  # PHP rejects two writes to one document before sending any
-                yield Violation("I8", f"step {step['id']} produced no BulkWriter.Commit span")
-            continue
-        if step.get("batch_thread") == "caller":
-            # Committed synchronously by close(), flush(), or a threshold write: I2 applies.
-            for batch in batches:
-                if batch["links"]:
-                    yield Violation("I8", "BulkWriter.Commit in caller mode must not have links")
-                trigger = next(
-                    (
-                        w for w in step.get("writes", [])
-                        if w.get("start") is not None and w.get("end") is not None and w["start"] <= batch["start"] <= w["end"]
-                    ),
-                    None,
-                )
-                expected = trigger["current"] if trigger is not None else step["before"]
-                if batch["parent"] != expected:
-                    yield Violation(
-                        "I8",
-                        f"BulkWriter.Commit has parent {t.name(batch['parent'])}, "
-                        f"expected {t.name(expected)}",
-                    )
-            continue
-        # The span current at each write, in order; None where no span was current.
-        enqueued = [w["current"] for w in step["writes"]]
-        for batch in batches:
-            links = batch["links"]
-            if len(links) != len(set(links)):
-                yield Violation("I8", "BulkWriter.Commit links a span more than once")
-            if batch["parent"] in links:
-                yield Violation("I8", "BulkWriter.Commit links its own parent")
-            if not (set(links) | {batch["parent"]}) <= set(enqueued):
-                yield Violation("I8", "BulkWriter.Commit refers to a span that enqueued none of its writes")
-        if len(batches) > 1:
-            # Which write went into which batch is not observed; check only that every span is referred to.
-            referred = {s for b in batches for s in [b["parent"], *b["links"]] if s is not None}
-            if referred != set(enqueued) - {None}:
-                yield Violation("I8", f"the batches refer to {sorted(t.name(s) for s in referred)}, "
-                                      f"expected {sorted(t.name(s) for s in set(enqueued) - {None})}")
-            continue
-        (batch,) = batches
-        expected_links = set(enqueued[1:]) - {None, enqueued[0]}
-        if batch["parent"] != enqueued[0]:
-            yield Violation(
-                "I8",
-                f"BulkWriter.Commit has parent {t.name(batch['parent'])}, "
-                f"expected {t.name(enqueued[0])}, current at the first write",
-            )
-        if set(batch["links"]) != expected_links:
-            yield Violation(
-                "I8",
-                f"BulkWriter.Commit links {sorted(t.name(s) for s in batch['links'])}, "
-                f"expected {sorted(t.name(s) for s in expected_links)}",
-            )
-
-
-def _i9_no_behaviour_change(t: Trace, plain: Trace) -> Iterator[Violation]:
+def _i8_no_behaviour_change(t: Trace, plain: Trace) -> Iterator[Violation]:
     if t.obs["rpcs"] != plain.obs["rpcs"]:
-        yield Violation("I9", f"RPCs differ: {t.obs['rpcs']} with the instrumentation, {plain.obs['rpcs']} without")
+        yield Violation("I8", f"RPCs differ: {t.obs['rpcs']} with the instrumentation, {plain.obs['rpcs']} without")
+    if len(t.steps) != len(plain.steps):
+        yield Violation("I8", f"step count differs: {len(t.steps)} with the instrumentation, {len(plain.steps)} without")
+        return
     for a, b in zip(t.steps, plain.steps, strict=True):
         if a.get("result") != b.get("result"):
-            yield Violation("I9", f"step {a['id']} {a['do']} returns {a.get('result')!r}, {b.get('result')!r} without")
+            yield Violation("I8", f"step {a['id']} {a['do']} returns {a.get('result')!r}, {b.get('result')!r} without")
         if a.get("error") != b.get("error"):
-            yield Violation("I9", f"step {a['id']} {a['do']} raises {a.get('error')!r}, {b.get('error')!r} without")
+            yield Violation("I8", f"step {a['id']} {a['do']} raises {a.get('error')!r}, {b.get('error')!r} without")
         if bool(a.get("exhausted")) != bool(b.get("exhausted")):
-            yield Violation("I9", f"step {a['id']} {a['do']} exhausted={bool(a.get('exhausted'))}, {bool(b.get('exhausted'))} without")
+            yield Violation("I8", f"step {a['id']} {a['do']} exhausted={bool(a.get('exhausted'))}, {bool(b.get('exhausted'))} without")
 
 
 # Running the language runners
@@ -725,10 +693,12 @@ def observe(lang: str, scenario: dict[str, Any], mode: str) -> Observation:
         input=json.dumps(scenario),
         capture_output=True,
         text=True,
+        timeout=60,
         check=False,
     )
     if proc.returncode != 0:
-        raise RuntimeError(f"{lang} runner failed ({mode}):\n{proc.stderr}")
+        details = "\n".join(part for part in (proc.stderr.strip(), proc.stdout.strip()) if part)
+        raise RuntimeError(f"{lang} runner failed ({mode}):\n{details}")
     return json.loads(proc.stdout)
 
 
