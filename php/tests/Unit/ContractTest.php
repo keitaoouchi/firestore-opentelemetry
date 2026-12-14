@@ -13,7 +13,6 @@ use Google\Cloud\Firestore\Query;
 use Google\Cloud\Firestore\Transaction;
 use Google\Cloud\Firestore\V1\Client\FirestoreClient as GapicClient;
 use OpenTelemetry\Contrib\Instrumentation\Firestore\Internal\Operations;
-use OpenTelemetry\Contrib\Instrumentation\Firestore\Internal\Shape;
 use OpenTelemetry\Contrib\Instrumentation\Firestore\Internal\Traced;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -34,6 +33,16 @@ final class ContractTest extends TestCase
         }
     }
 
+    /** @return iterable<string, array{Traced}> */
+    public static function operationsWithTransactionOption(): iterable
+    {
+        foreach (Operations::all() as $operation) {
+            if ($operation->inTransaction !== null) {
+                yield "{$operation->class}::{$operation->method}" => [$operation];
+            }
+        }
+    }
+
     #[DataProvider('operations')]
     public function test_traced_method_exists(Traced $operation): void
     {
@@ -43,40 +52,17 @@ final class ContractTest extends TestCase
         );
     }
 
-    #[DataProvider('operations')]
+    #[DataProvider('operationsWithTransactionOption')]
     public function test_options_parameter_is_where_the_table_says(Traced $operation): void
     {
-        if ($operation->inTransaction === null && $operation->shape !== Shape::Transaction) {
-            $this->expectNotToPerformAssertions();
-
-            return;
-        }
         $parameters = (new ReflectionMethod($operation->class, $operation->method))->getParameters();
         self::assertSame('options', ($parameters[$operation->options] ?? null)?->getName());
-    }
-
-    #[DataProvider('operations')]
-    public function test_lazy_methods_return_an_item_iterator(Traced $operation): void
-    {
-        if ($operation->shape !== Shape::Lazy) {
-            $this->expectNotToPerformAssertions();
-
-            return;
-        }
-        $method = new ReflectionMethod($operation->class, $operation->method);
-        $declared = (string) $method->getReturnType();
-        self::assertTrue(
-            $declared === 'Google\Cloud\Core\Iterator\ItemIterator' || str_contains((string) $method->getDocComment(), '@return ItemIterator'),
-            "{$operation->class}::{$operation->method} no longer returns an ItemIterator",
-        );
     }
 
     /** @return iterable<string, array{class-string, string}> */
     public static function properties(): iterable
     {
         $read = [
-            [DocumentReference::class, 'name'],
-            [CollectionReference::class, 'name'],
             [Query::class, 'parentName'],
             [Query::class, 'query'],
             [AggregateQuery::class, 'parentName'],
@@ -84,6 +70,7 @@ final class ContractTest extends TestCase
             [BulkWriter::class, 'database'],
             [Transaction::class, 'database'],
             [FirestoreClient::class, 'database'],
+            [GapicClient::class, 'transport'],
         ];
         foreach ([DocumentReference::class, CollectionReference::class, Query::class, AggregateQuery::class, BulkWriter::class, Transaction::class, FirestoreClient::class] as $class) {
             $read[] = [$class, 'gapicClient'];

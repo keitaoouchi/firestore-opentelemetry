@@ -8,8 +8,7 @@ use OpenTelemetry\API\Trace\SpanInterface;
 use Throwable;
 
 /**
- * Records one RPC attempt, either as its own span or as events on the
- * operation span (rpc_spans: event, like the Node.js client).
+ * Observes one RPC attempt and finishes its CLIENT span at most once.
  *
  * @internal
  */
@@ -18,32 +17,11 @@ final class RpcTracker
     private int $responses = 0;
     private bool $ended = false;
 
-    private function __construct(
-        private readonly SpanInterface $span,
-        private readonly string $rpc,
-        private readonly bool $events,
-    ) {}
-
-    /** The RPC has its own span, from the call until the response or the end of the stream. */
-    public static function span(SpanInterface $span, string $rpc): self
-    {
-        return new self($span, $rpc, false);
-    }
-
-    /** The RPC is recorded as events on $span, the operation span. */
-    public static function events(SpanInterface $span, string $rpc): self
-    {
-        $span->addEvent("Firestore.$rpc: Start");
-
-        return new self($span, $rpc, true);
-    }
+    public function __construct(private readonly SpanInterface $span) {}
 
     public function response(): void
     {
         $this->responses++;
-        if ($this->events && $this->responses === 1) {
-            $this->span->addEvent("Firestore.{$this->rpc}: First response received");
-        }
     }
 
     /**
@@ -55,16 +33,6 @@ final class RpcTracker
             return;
         }
         $this->ended = true;
-        if ($this->events) {
-            if ($exception === null) {
-                $this->span->addEvent(
-                    "Firestore.{$this->rpc}: Completed",
-                    $stream ? ['gcp.firestore.response_count' => $this->responses] : [],
-                );
-            }
-
-            return;
-        }
         if ($exception !== null) {
             Recorder::recordError($this->span, $exception);
         }
@@ -72,5 +40,11 @@ final class RpcTracker
             $this->span->setAttribute('gcp.firestore.response_count', $this->responses);
         }
         $this->span->end();
+    }
+
+    public function __destruct()
+    {
+        // Ensures cancelled or abandoned async promises do not leak an open span.
+        $this->end();
     }
 }

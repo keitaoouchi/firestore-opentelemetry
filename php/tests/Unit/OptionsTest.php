@@ -7,43 +7,17 @@ namespace OpenTelemetry\Tests\Contrib\Instrumentation\Firestore\Unit;
 use Google\ApiCore\InsecureCredentialsWrapper;
 use Google\Cloud\Firestore\FirestoreClient;
 use Google\Cloud\Firestore\V1\Client\FirestoreClient as GapicClient;
+use InvalidArgumentException;
 use OpenTelemetry\API\Trace\SpanKind;
+use OpenTelemetry\Context\Context;
+use OpenTelemetry\Contrib\Instrumentation\Firestore\FirestoreAttributes;
 use OpenTelemetry\Contrib\Instrumentation\Firestore\FirestoreConfiguration;
 use OpenTelemetry\Contrib\Instrumentation\Firestore\Internal\Target;
-use OpenTelemetry\Contrib\Instrumentation\Firestore\RpcSpans;
-use OpenTelemetry\SDK\Trace\EventInterface;
+use OpenTelemetry\Tests\Contrib\Instrumentation\Firestore\FakeTransport;
 use OpenTelemetry\Tests\Contrib\Instrumentation\Firestore\TestCase;
 
 final class OptionsTest extends TestCase
 {
-    public function test_rpc_spans_event_records_rpcs_on_the_operation_span(): void
-    {
-        $this->instrument(new FirestoreConfiguration(rpcSpans: RpcSpans::Event));
-
-        $this->client()->collection('cities')->documents();
-
-        self::assertSame(['Query.Get'], $this->names());
-        $events = $this->span('Query.Get')->getEvents();
-        self::assertSame(
-            ['Firestore.RunQuery: Start', 'Firestore.RunQuery: First response received', 'Firestore.RunQuery: Completed'],
-            array_map(static fn(EventInterface $e) => $e->getName(), $events),
-        );
-        self::assertSame(2, $events[2]->getAttributes()->get('gcp.firestore.response_count'));
-    }
-
-    public function test_rpc_spans_event_for_a_unary_rpc(): void
-    {
-        $this->instrument(new FirestoreConfiguration(rpcSpans: RpcSpans::Event));
-
-        $this->client()->document('cities/tokyo')->set(['n' => 1]);
-
-        self::assertSame(['Batch.Commit', 'DocumentReference.Set'], $this->names());
-        self::assertSame(
-            ['Firestore.Commit: Start', 'Firestore.Commit: Completed'],
-            array_map(static fn(EventInterface $e) => $e->getName(), $this->span('Batch.Commit')->getEvents()),
-        );
-    }
-
     public function test_document_paths_are_recorded_only_when_asked(): void
     {
         $this->client()->document('users/alice')->snapshot();
@@ -65,13 +39,22 @@ final class OptionsTest extends TestCase
         }
     }
 
-    public function test_disabled_records_nothing(): void
+    public function test_disabled_records_nothing_and_leaves_context_untouched(): void
     {
         $this->instrument(new FirestoreConfiguration(enabled: false));
+        $before = Context::storage()->scope();
 
         $this->client()->document('cities/tokyo')->set(['n' => 1]);
 
         self::assertSame([], $this->names());
+        self::assertSame($before, Context::storage()->scope());
+    }
+
+    public function test_empty_attribute_name_is_rejected(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        /** @phpstan-ignore argument.type */
+        FirestoreAttributes::getEmpty()->withAttribute('', 'value');
     }
 
     public function test_registering_again_replaces_rather_than_doubles(): void
@@ -85,11 +68,26 @@ final class OptionsTest extends TestCase
         self::assertSame(SpanKind::KIND_CLIENT, $this->span('Commit')->getKind());
     }
 
-    public function test_custom_api_endpoint_normalizes_port_and_ipv6(): void
+    public function test_lazy_listing_methods_emit_rpc_spans_only(): void
+    {
+        $db = $this->client();
+        iterator_to_array($db->collection('cities')->listDocuments());
+        iterator_to_array($db->document('cities/tokyo')->collections());
+
+        self::assertSame(['ListDocuments', 'ListCollectionIds'], $this->names());
+        foreach ($this->spans() as $span) {
+            self::assertSame(SpanKind::KIND_CLIENT, $span->getKind());
+        }
+    }
+
+    public function test_custom_api_endpoint_normalizes_port_ipv6_schemes_and_userinfo(): void
     {
         self::assertSame('firestore.googleapis.com:443', Target::normalizeHost('firestore.googleapis.com'));
         self::assertSame('firestore.googleapis.com:443', Target::normalizeHost('https://firestore.googleapis.com/'));
         self::assertSame('localhost:8080', Target::normalizeHost('http://localhost:8080/'));
+        self::assertSame('firestore.googleapis.com:443', Target::normalizeHost('dns:///firestore.googleapis.com:443'));
+        self::assertSame('firestore.example.com:443', Target::normalizeHost('https://user:secret@firestore.example.com/v1?x=1'));
+        self::assertSame('unix:///tmp/firestore.sock', Target::normalizeHost('unix:///tmp/firestore.sock'));
         self::assertSame('[::1]:443', Target::normalizeHost('[::1]'));
         self::assertSame('[::1]:443', Target::normalizeHost('::1'));
         self::assertSame('[::1]:8080', Target::normalizeHost('[::1]:8080'));
@@ -167,17 +165,10 @@ final class OptionsTest extends TestCase
     public function test_unseen_gapic_client_resolves_hostname_from_transport(): void
     {
         $gapic = (new \ReflectionClass(GapicClient::class))->newInstanceWithoutConstructor();
-        (new \ReflectionProperty($gapic, 'transport'))->setValue($gapic, new FakeTransportWithHostname('::1'));
+        $transport = new FakeTransport();
+        $transport->hostname = '::1';
+        (new \ReflectionProperty($gapic, 'transport'))->setValue($gapic, $transport);
 
         self::assertSame('[::1]:443', Target::hostOf($gapic));
-    }
-}
-
-final class FakeTransportWithHostname extends \Google\ApiCore\Transport\GrpcTransport
-{
-    public function __construct(string $hostname)
-    {
-        $reflection = new \ReflectionProperty(\Grpc\BaseStub::class, 'hostname');
-        $reflection->setValue($this, $hostname);
     }
 }

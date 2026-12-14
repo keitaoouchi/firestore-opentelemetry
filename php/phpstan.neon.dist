@@ -5,5 +5,6 @@ parameters:
     level: 6
     tmpDir: var/cache/phpstan
     paths:
+        - _register.php
         - src
         - tests

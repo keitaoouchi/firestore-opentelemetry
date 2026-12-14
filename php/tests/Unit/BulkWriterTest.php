@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace OpenTelemetry\Tests\Contrib\Instrumentation\Firestore\Unit;
 
+use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\Tests\Contrib\Instrumentation\Firestore\TestCase;
 
 final class BulkWriterTest extends TestCase
 {
-    public function test_each_batch_gets_a_span(): void
+    public function test_each_batch_emits_a_batch_write_rpc_span_only(): void
     {
         $db = $this->client();
         $writer = $db->bulkWriter(['maxBatchSize' => 2, 'isThrottlingEnabled' => false]);
@@ -18,11 +19,12 @@ final class BulkWriterTest extends TestCase
         $writer->close();
 
         self::assertSame(<<<TREE
-            BulkWriter.Commit
-              BatchWrite
-            BulkWriter.Commit
-              BatchWrite
+            BatchWrite
+            BatchWrite
             TREE, $this->tree());
+        foreach ($this->spans() as $span) {
+            self::assertSame(SpanKind::KIND_CLIENT, $span->getKind());
+        }
     }
 
     public function test_batches_are_children_of_the_code_that_flushes(): void
@@ -43,8 +45,7 @@ final class BulkWriterTest extends TestCase
 
         self::assertSame(<<<TREE
             import
-              BulkWriter.Commit
-                BatchWrite
+              BatchWrite
             TREE, $this->tree());
     }
 }
