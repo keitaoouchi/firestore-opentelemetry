@@ -4,7 +4,7 @@ All notable changes to this package are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-14
 
 ### Removed
 
@@ -18,7 +18,9 @@ and this package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Fiber-safe active span tracking and pre-hook exception cleanup in `Hooks`.
+- Fiber-safe active span tracking, `NoopHookManager` handling, pre-existing `GapicClient` call
+  stack hooking, `Transaction::snapshot` attributes and `doc_count`, and pre-hook exception cleanup
+  in `Hooks`.
 - `TracedServerStream` parent construction and `__clone()`, `RpcTracker` destructor cleanup for
   cancelled promises, `GapicClient::__construct` exception handling, and IPv6 host normalization.
 - Declared direct dependencies (including `ext-opentelemetry`) in `composer.json`.
@@ -32,4 +34,5 @@ and this package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request attempt, with the span names and `gcp.firestore.*` attributes of the official
   Java and Node.js clients.
 
+[0.2.0]: https://github.com/keitaoouchi/firestore-opentelemetry/compare/php/v0.1.0...php/v0.2.0
 [0.1.0]: https://github.com/keitaoouchi/firestore-opentelemetry/releases/tag/php/v0.1.0
