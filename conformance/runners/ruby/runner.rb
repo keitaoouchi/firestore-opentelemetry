@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 # Runs a conformance scenario against the Ruby gem and prints what it observed.
-# Run from ruby/ so that the fake Firestore and the gem can be loaded:
 #
 #   bundle exec ruby ../conformance/runners/ruby/runner.rb normal < scenario.json
 #
@@ -12,12 +11,14 @@ require 'json'
 require 'logger'
 require 'opentelemetry/sdk'
 
-$LOAD_PATH.unshift(File.join(Dir.pwd, 'test'), File.join(Dir.pwd, 'lib'))
+RUBY_DIR = File.expand_path('../../../ruby', __dir__)
+$LOAD_PATH.unshift(File.join(RUBY_DIR, 'test'), File.join(RUBY_DIR, 'lib'))
 require 'support/fake_firestore'
 
 APP_SCOPE = 'conformance'
+VALID_MODES = %w[normal uninstrumented double].freeze
 
-# Raised for an API this gem's target library does not have.
+# Raised for an API this gem's target library or specification does not support.
 class Unsupported < StandardError; end
 
 # One counter orders span starts, span ends and step boundaries.
@@ -33,8 +34,6 @@ end
 # Records every span the SDK starts and finishes, and every call of Span#finish,
 # including calls the SDK ignores because the span has already ended.
 class Recorder
-  attr_reader :end_calls
-
   def initialize(clock)
     @clock = clock
     @started = {}
@@ -50,23 +49,25 @@ class Recorder
   def shutdown(timeout: nil) = OpenTelemetry::SDK::Trace::Export::SUCCESS
 
   def spans
-    @started.map do |id, (start, span)|
-      data = span.to_span_data
-      {
-        id: hex(id),
-        name: data.name,
-        kind: data.kind.to_s,
-        foreign: data.instrumentation_scope.name == APP_SCOPE,
-        parent: data.parent_span_id == OpenTelemetry::Trace::INVALID_SPAN_ID ? nil : hex(data.parent_span_id),
-        links: (data.links || []).map { |link| hex(link.span_context.span_id) },
-        status: { OpenTelemetry::Trace::Status::ERROR => 'error', OpenTelemetry::Trace::Status::OK => 'ok' }
-          .fetch(data.status.code, 'unset'),
-        events: (data.events || []).map { |e| { name: e.name, attributes: e.attributes.to_h } },
-        attributes: data.attributes.to_h,
-        start: start,
-        end: @ended[id],
-        end_calls: @end_calls[id]
-      }
+    @lock.synchronize do
+      @started.map do |id, (start, span)|
+        data = span.to_span_data
+        {
+          id: hex(id),
+          name: data.name,
+          kind: data.kind.to_s,
+          foreign: data.instrumentation_scope.name == APP_SCOPE,
+          parent: data.parent_span_id == OpenTelemetry::Trace::INVALID_SPAN_ID ? nil : hex(data.parent_span_id),
+          links: (data.links || []).map { |link| hex(link.span_context.span_id) },
+          status: { OpenTelemetry::Trace::Status::ERROR => 'error', OpenTelemetry::Trace::Status::OK => 'ok' }
+            .fetch(data.status.code, 'unset'),
+          events: (data.events || []).map { |e| { name: e.name, attributes: e.attributes.to_h } },
+          attributes: data.attributes.to_h,
+          start: start,
+          end: @ended[id],
+          end_calls: @end_calls[id]
+        }
+      end
     end
   end
 
@@ -123,12 +124,16 @@ Google::Cloud::Firestore::Service.prepend(RpcLog)
 # Executes the steps of one scenario.
 class Runner
   def initialize(scenario, mode)
+    raise ArgumentError, "unknown mode: #{mode.inspect}" unless VALID_MODES.include?(mode)
+
     @scenario = scenario
     @clock = Clock.new
-    RpcLog.clock = @clock
-    RpcLog.calls.clear
-    RpcLog.attempts.clear
-    RpcLog.failures.clear
+    RpcLog.lock.synchronize do
+      RpcLog.clock = @clock
+      RpcLog.calls.clear
+      RpcLog.attempts.clear
+      RpcLog.failures.clear
+    end
     @recorder = Recorder.new(@clock)
     CountFinish.recorder = @recorder
     OpenTelemetry::SDK.configure do |c|
@@ -146,12 +151,10 @@ class Runner
   end
 
   def run
-    # On a thread of its own, so that no stale reference to a dropped result
-    # stays on this thread's stack, where the conservative GC would find it.
-    Thread.new { run_steps(@scenario.fetch('steps'), '') }.join
+    run_steps(@scenario.fetch('steps'), '')
     @handles.clear
-    GC.start
-    { language: 'ruby', spans: @recorder.spans, steps: @steps, rpcs: RpcLog.calls, rpc_attempts: RpcLog.attempts }
+    rpcs, rpc_attempts = RpcLog.lock.synchronize { [RpcLog.calls.dup, RpcLog.attempts.dup] }
+    { language: 'ruby', spans: @recorder.spans, steps: @steps, rpcs: rpcs, rpc_attempts: rpc_attempts }
   rescue Unsupported => e
     { unsupported: true, reason: e.message }
   end
@@ -194,14 +197,18 @@ class Runner
   def perform(step, id, record) # rubocop:disable Metrics
     path = step['path']
     case step['do']
-    when 'app_span' then app_span(step['name']) { run_steps(step['steps'], "#{id}.") } && nil
-    when 'fail_next' then (RpcLog.failures[step['rpc']] = Google::Cloud::Error.new('injected by the scenario')) && nil
+    when 'app_span'
+      app_span(step['name']) { run_steps(step['steps'], "#{id}.") }
+      nil
+    when 'fail_next'
+      RpcLog.lock.synchronize { RpcLog.failures[step['rpc']] = Google::Cloud::Error.new('injected by the scenario') }
+      nil
     when 'doc.get' then { exists: !@db.doc(path).get.nil? }
-    when 'doc.create' then @db.doc(path).create(data) && nil
-    when 'doc.set' then @db.doc(path).set(data) && nil
-    when 'doc.update' then @db.doc(path).update(data) && nil
-    when 'doc.delete' then @db.doc(path).delete && nil
-    when 'col.add' then @db.col(path).add(data) && nil
+    when 'doc.create' then @db.doc(path).create(data); nil
+    when 'doc.set' then @db.doc(path).set(data); nil
+    when 'doc.update' then @db.doc(path).update(data); nil
+    when 'doc.delete' then @db.doc(path).delete; nil
+    when 'col.add' then @db.col(path).add(data); nil
     when 'query.get' then @db.col(path).get.map { |d| d[:path] }
     when 'query.each'
       paths = []
@@ -210,22 +217,22 @@ class Runner
         app_span(step['user_span']) { paths << doc[:path] }
       end
       paths
-    when 'query.open' then (@handles[step['as']] = @db.col(path).get) && nil
-    when 'read'
-      handle = @handles.fetch(step['handle'])
-      paths = []
-      step['count'].times do
-        paths << handle.next[:path]
-      rescue StopIteration
-        record[:exhausted] = true
-        break
-      end
-      paths
-    when 'drop' then @handles.delete(step['handle']) && GC.start && nil
+    when 'query.open'
+      @handles[step['as']] = @db.col(path).get
+      nil
+    when 'drop'
+      @handles.delete(step['handle'])
+      nil
+    when 'read', 'close'
+      raise Unsupported, step['do']
     when 'aggregate.get' then @db.col(path).aggregate_query.get.to_a
-    when 'batch.commit' then @db.batch { |b| step['paths'].each { |p| b.set(p, data) } } && nil
+    when 'batch.commit'
+      @db.batch { |b| step['paths'].each { |p| b.set(p, data) } }
+      nil
     when 'transaction' then transaction(step['steps'])
-    when 'bulk' then bulk(step['writes'], record) && nil
+    when 'bulk'
+      bulk(step['writes'], record)
+      nil
     else raise Unsupported, step['do']
     end
   end
@@ -235,7 +242,7 @@ class Runner
       steps.map do |step|
         case step['do']
         when 'tx.get' then !tx.get(step['path']).nil?
-        when 'tx.set' then tx.set(step['path'], data) && nil
+        when 'tx.set' then tx.set(step['path'], data); nil
         when 'tx.fail' then raise ArgumentError, 'raised by the scenario'
         else raise Unsupported, step['do']
         end
@@ -246,15 +253,26 @@ class Runner
   def bulk(writes, record)
     writer = @db.bulk_writer
     record[:writes] = []
-    writes.each do |write|
-      app_span(write['app_span']) do
-        at = @clock.tick
-        writer.set(write['path'], data)
-        record[:writes] << { current: current, path: write['path'], at: at }
+    error = nil
+    begin
+      writes.each do |write|
+        app_span(write['app_span']) do
+          at = @clock.tick
+          before = current
+          writer.set(write['path'], data)
+          record[:writes] << { current: before, path: write['path'], at: at }
+        end
+      end
+    rescue StandardError => e
+      error = e
+      raise
+    ensure
+      begin
+        writer&.close
+      rescue StandardError
+        raise unless error
       end
     end
-  ensure
-    writer&.close
   end
 end
 

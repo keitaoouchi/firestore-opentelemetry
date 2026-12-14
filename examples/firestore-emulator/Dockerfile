@@ -5,10 +5,16 @@
 
 FROM node:22-slim AS download
 ARG FIREBASE_TOOLS_VERSION=15.39.0
-RUN npx --yes "firebase-tools@${FIREBASE_TOOLS_VERSION}" setup:emulators:firestore \
- && mv /root/.cache/firebase/emulators/cloud-firestore-emulator-*.jar /emulator.jar
+RUN bash -euo pipefail -c '\
+  npx --yes "firebase-tools@${FIREBASE_TOOLS_VERSION}" setup:emulators:firestore && \
+  shopt -s nullglob && \
+  jars=(/root/.cache/firebase/emulators/cloud-firestore-emulator-*.jar) && \
+  [ "${#jars[@]}" -eq 1 ] && \
+  mv "${jars[0]}" /emulator.jar'
 
 FROM eclipse-temurin:21-jre
+RUN useradd --create-home --shell /bin/sh emulator
 COPY --from=download /emulator.jar /emulator.jar
+USER emulator
 EXPOSE 8086
 ENTRYPOINT ["java", "-jar", "/emulator.jar", "--host=0.0.0.0", "--port=8086"]

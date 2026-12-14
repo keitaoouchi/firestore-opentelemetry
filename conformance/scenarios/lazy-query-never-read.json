@@ -1,5 +1,5 @@
 {
-  "description": "A lazy query that is opened and dropped without being read sends no RPC (I9).",
+  "description": "A lazy query that is opened and dropped without being read sends no RPC (I8).",
   "seed": ["cities/tokyo"],
   "steps": [
     {"do": "query.open", "path": "cities", "as": "q"},

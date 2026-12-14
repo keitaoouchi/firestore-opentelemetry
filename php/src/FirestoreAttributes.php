@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace OpenTelemetry\Contrib\Instrumentation\Firestore;
 
 use Closure;
+use InvalidArgumentException;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\Context\ContextInterface;
 use OpenTelemetry\Context\ContextKeyInterface;
@@ -70,6 +71,11 @@ final class FirestoreAttributes implements ImplicitContextKeyedInterface
      */
     public function withAttribute(string $name, bool|int|float|string|array|null $value): self
     {
+        // @phpstan-ignore identical.alwaysFalse (runtime guard for untyped callers)
+        if ($name === '') {
+            throw new InvalidArgumentException('Attribute name must not be empty.');
+        }
+
         return new self([$name => $value] + $this->attributes);
     }
 
@@ -81,7 +87,6 @@ final class FirestoreAttributes implements ImplicitContextKeyedInterface
         return new self($attributes);
     }
 
-    #[\Override]
     public function storeInContext(ContextInterface $context): ContextInterface
     {
         return $context->with(self::contextKey(), $this);
@@ -91,7 +96,6 @@ final class FirestoreAttributes implements ImplicitContextKeyedInterface
      * Makes these attributes current. Call detach() on the returned scope,
      * in a finally block, to restore the previous context.
      */
-    #[\Override]
     public function activate(): ScopeInterface
     {
         return Context::storage()->attach($this->storeInContext(Context::getCurrent()));

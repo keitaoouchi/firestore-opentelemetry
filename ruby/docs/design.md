@@ -7,7 +7,7 @@ Why this gem looks the way it does.
 Users touch exactly three things:
 
 1. **Enabling it**: `c.use 'OpenTelemetry::Instrumentation::Firestore'`. Existing Firestore code stays as it is.
-2. **Options**: `rpc_spans`, `peer_service` and `record_document_paths`, declared with `OpenTelemetry::Instrumentation::Base.option`. An invalid value logs a warning and falls back to the default, the same as in every contrib gem.
+2. **Options**: `peer_service` and `record_document_paths`, declared with `OpenTelemetry::Instrumentation::Base.option`. An invalid value logs a warning and falls back to the default, the same as in every contrib gem.
 3. **Manual API**: the `attributes` / `context_with_attributes` / `with_attributes` trio.
 
 ### Why the manual API has this shape
@@ -43,19 +43,17 @@ end
 
 ### One span per receiver
 
-Public methods often delegate to other public methods on the same object: `Transaction#get` for a document calls `Transaction#get_all`. Both are instrumented, but only the outer call gets a span. SpanRecorder keeps the receiver of the innermost operation in the OpenTelemetry `Context`, and a nested call on the same receiver reuses the outer span. Calls on different objects still nest, because each level is a meaningful step: `CollectionReference.Add > DocumentReference.Create > Batch.Commit > Commit`.
+Public methods often delegate to other public methods on the same object: `Transaction#get` for a document calls `Transaction#get_all`. Both are instrumented, but only the outer call gets a span. SpanRecorder keeps the `object_id` of the innermost operation's receiver in the OpenTelemetry `Context`, and a nested call on the same receiver reuses the outer span without storing mutable state or retaining the receiver in `Context`. Calls on different objects still nest, because each level is a meaningful step: `CollectionReference.Add > DocumentReference.Create > Batch.Commit > Commit`.
 
-### Transaction retries
+### What is deliberately not patched
 
-`Client#transaction` retries with a Ruby `retry`, so wrapping it only shows the whole run. Each attempt builds a new Transaction through `Transaction.from_client`, which is patched on the singleton class: every call after the first within one `Transaction.Run` adds an `Initiate transaction retry` event. The `previous_transaction:` argument looks like a better signal but isn't: it is `nil` when the failed attempt never reached `BeginTransaction`.
-
-### BulkWriter and threads
-
-BulkWriter commits batches on `Concurrent::ThreadPoolExecutor` threads, where the context of the code that enqueued the write is gone. `BulkWriterOperation#initialize` records `Context.current` on the enqueuing thread, and `BulkCommitBatch#commit` restores it on the worker. A batch can hold writes from several contexts, so the first one becomes the parent and the others become span links, which is what links are for in the OpenTelemetry model.
+- **Private BulkWriter internals (`BulkWriterOperation`, `BulkCommitBatch`)**: `BulkWriter` emits `BatchWrite` RPC spans through `Service#batch_write`, avoiding private class monkey-patching and cross-thread context injection.
+- **Transaction retry internals (`Transaction.from_client`)**: retries remain visible as repeated `BeginTransaction` / `Transaction.Commit` spans under `Transaction.Run` without patching singleton constructors or keeping mutable state in `Context`.
+- **External `Enumerator#next` / GC finalizers**: block-less lazy methods return the upstream `Enumerator` untouched. Iterating via `#each` / `#to_a` / `#map` starts and ends the span on the caller's fiber with normal `ensure` cleanup.
 
 ### SpanRecorder
 
-Starts spans, applies common attributes and switches behaviour on `rpc_spans`. There is no equivalent of the enabled/disabled `TraceUtil` pair from the official Java and Node.js clients: an instrumentation that isn't installed prepends nothing, and without a TracerProvider the OpenTelemetry API is already a no-op.
+Starts spans and applies common attributes for operation and RPC spans. There is no equivalent of the enabled/disabled `TraceUtil` pair from the official Java and Node.js clients: an instrumentation that isn't installed prepends nothing, and without a TracerProvider the OpenTelemetry API is already a no-op.
 
 ### Why RPC spans come from prepending `Service`
 
@@ -65,10 +63,10 @@ The gRPC client has an official extension point, `interceptors`, but the REST cl
 
 | Question | Decision | Why |
 |---|---|---|
-| RPCs as child spans or events | Child spans by default; `rpc_spans: :event` for fewer spans | Several RPCs per operation, and retries, stay visible in a trace view. |
+| RPC spans | Always emitted as child spans | Several RPCs per operation, and retries, stay visible in a trace view without maintaining a second event code path. |
 | Attribute names | `gcp.firestore.*`, as in the Java client | One set of names across languages, so dashboards carry over. |
 | Database semantic conventions | Emitted alongside `gcp.firestore.*` | Generic database dashboards and APM tools pick up `db.*` attributes. |
-| Minimum google-cloud-firestore | 2.13.0 | The oldest release where the contract tests pass. BulkWriter, whose internals are patched, first shipped in 2.13.0. |
+| Minimum google-cloud-firestore | 2.13.0 | The oldest release where the contract tests pass. |
 | Minimum Ruby | 3.3 | The oldest Ruby branch still maintained upstream (3.2 reached end of life in April 2026). google-cloud-firestore 3.x itself requires 3.2 or later. |
 
 ### Database semantic conventions

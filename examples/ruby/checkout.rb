@@ -10,9 +10,9 @@
 #   │  ├─ Transaction.Commit              ABORTED, see `restock_at_the_same_time`
 #   │  ├─ Transaction.Get.Documents       the retry
 #   │  └─ Transaction.Commit
-#   ├─ BulkWriter.Commit (x 4)            write order lines and ledger entries, on worker threads
 #   ├─ AggregationQuery.Get               count and sum the customer's orders
 #   └─ Batch.Commit                       empty the cart
+#   BatchWrite (x 4)                      BulkWriter RPC spans emitted on worker threads
 #
 # Run it with `docker compose up --build` from examples/; see examples/README.md.
 
@@ -23,24 +23,29 @@ require 'opentelemetry/exporter/otlp'
 require 'google/cloud/firestore'
 require 'firestore-opentelemetry'
 
-EMULATOR_HOST = ENV.fetch('FIRESTORE_EMULATOR_HOST', '127.0.0.1:8086')
+EMULATOR_HOST = ENV.fetch('FIRESTORE_EMULATOR_HOST', nil)
 
 # The emulator only accepts BatchWrite, which BulkWriter sends, from an "owner" caller.
-# google-cloud-firestore sends no credentials to the emulator, so add the header it expects.
-# Against real Firestore, delete this block.
-require 'google/cloud/firestore/v1'
-require 'grpc'
+# google-cloud-firestore sends no credentials to the emulator, so add the header only
+# when FIRESTORE_EMULATOR_HOST is explicitly set.
+if EMULATOR_HOST && !EMULATOR_HOST.empty?
+  require 'google/cloud/firestore/v1'
+  require 'grpc'
 
-# Adds `Authorization: Bearer owner` to every RPC.
-class EmulatorOwnerAuth < GRPC::ClientInterceptor
-  %i[request_response client_streamer server_streamer bidi_streamer].each do |kind|
-    define_method(kind) do |metadata:, **, &block|
-      metadata['authorization'] = 'Bearer owner'
-      block.call
+  # Adds `Authorization: Bearer owner` to every RPC when talking to the local emulator.
+  class EmulatorOwnerAuth < GRPC::ClientInterceptor
+    %i[request_response client_streamer server_streamer bidi_streamer].each do |kind|
+      define_method(kind) do |metadata:, **, &block|
+        metadata['authorization'] = 'Bearer owner'
+        block.call
+      end
     end
   end
+
+  Google::Cloud::Firestore::V1::Firestore::Client.configure do |c|
+    c.interceptors = Array(c.interceptors) + [EmulatorOwnerAuth.new]
+  end
 end
-Google::Cloud::Firestore::V1::Firestore::Client.configure { |c| c.interceptors = [EmulatorOwnerAuth.new] }
 
 # The OTLP exporter reads OTEL_EXPORTER_OTLP_ENDPOINT (default http://localhost:4318),
 # and the SDK reads OTEL_SERVICE_NAME.
@@ -51,7 +56,7 @@ end
 
 TRACER = OpenTelemetry.tracer_provider.tracer('checkout-example')
 FIRESTORE = OpenTelemetry::Instrumentation::Firestore
-DB = Google::Cloud::Firestore.new(project_id: 'demo-checkout', emulator_host: EMULATOR_HOST)
+DB = Google::Cloud::Firestore.new(project_id: 'demo-checkout', emulator_host: EMULATOR_HOST || '127.0.0.1:8086')
 
 CATALOG = {
   'espresso-beans' => { name: 'Espresso beans 1kg', price: 2800, stock: 40 },
@@ -74,8 +79,8 @@ end
 # Another request restocks one of the products while checkout reserves it. Both transactions
 # read the product and then write it, so they contend for its lock. The restock started first,
 # and Firestore aborts the checkout's commit (the emulator does so after a lock timeout of about
-# two seconds). google-cloud-firestore then retries the whole transaction, and Transaction.Run
-# gets an "Initiate transaction retry" event.
+# two seconds). google-cloud-firestore then retries the whole transaction, producing a second
+# Transaction.Commit under Transaction.Run.
 def restock_at_the_same_time(product_id)
   read = Queue.new
   thread = Thread.new do
@@ -114,13 +119,14 @@ class Checkout
   def call(contend: false)
     attributes = { 'app.customer_id' => @customer, 'app.order_id' => @order_id }
     TRACER.in_span('POST /checkout', kind: :server, attributes: attributes) do |span|
-      # Every Firestore span in this block gets these attributes, including the spans that
-      # BulkWriter starts on its own threads.
       FIRESTORE.with_attributes(attributes) do
         items = load_cart
         restocker = restock_at_the_same_time(items.first[:product_id]) if contend
-        lines = reserve_stock(items)
-        restocker&.join
+        begin
+          lines = reserve_stock(items)
+        ensure
+          restocker&.join
+        end
         write_ledger(lines)
         span.set_attribute('app.customer.orders', order_count)
         clear_cart(items)
@@ -151,8 +157,7 @@ class Checkout
     end
   end
 
-  # BulkWriter.Commit, once per batch. BulkWriter sends batches from its own threads; each
-  # BulkWriter.Commit span is a child of the span that enqueued the batch's first write.
+  # BulkWriter emits BatchWrite RPC spans from its worker threads.
   def write_ledger(lines)
     writer = DB.bulk_writer
     lines.each_with_index do |line, i|
@@ -161,7 +166,8 @@ class Checkout
         writer.create(DB.doc("ledger/#{@order_id}-#{i}-#{n}"), line.merge(order_id: @order_id, unit: n))
       end
     end
-    writer.close
+  ensure
+    writer&.close
   end
 
   # AggregationQuery.Get. Both aggregations come back from one RunAggregationQuery.
@@ -182,11 +188,13 @@ class Checkout
   def product_ref(item) = DB.doc("products/#{item[:product_id]}")
 end
 
-customers = %w[alice bob carol]
-customers.each { |customer| seed(customer) }
-customers.each_with_index do |customer, i|
-  order_id = Checkout.new(customer).call(contend: i.zero?)
-  puts "placed #{order_id} for #{customer}"
+begin
+  customers = %w[alice bob carol]
+  customers.each { |customer| seed(customer) }
+  customers.each_with_index do |customer, i|
+    order_id = Checkout.new(customer).call(contend: i.zero?)
+    puts "placed #{order_id} for #{customer}"
+  end
+ensure
+  OpenTelemetry.tracer_provider.shutdown
 end
-
-OpenTelemetry.tracer_provider.shutdown

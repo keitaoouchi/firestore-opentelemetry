@@ -1,20 +1,14 @@
-"""Trace validation: are the traces the packages record behaviours the models allow?
+"""Trace validation: are the traces the packages record behaviours LazyRead allows?
 
-Runs scenarios through the conformance runners (see ../README.md), turns each
-observation into a sequence of events, and asks TLC whether some behaviour of
-the matching model (LazyRead.tla or BulkWriter.tla) produces exactly those
-events. check_models.py checks the models on their own (see README.md); this
-script checks the packages against them.
+Runs lazy-read scenarios through the conformance runner, turns each observation
+into a sequence of events, and asks TLC whether some behaviour of LazyRead.tla
+produces exactly those events.
 
 Usage:
-    python conformance/models/trace_check.py --lang python [--lang ruby ...] [--random N]
-    python conformance/models/trace_check.py --lang ruby --self-test
+    python conformance/models/trace_check.py --lang python [--random N]
+    python conformance/models/trace_check.py --lang python --self-test
 
 TLC comes from tla2tools.jar: set TLA2TOOLS_JAR to its path.
-
---self-test breaks accepted traces on purpose (drops an end, moves a parent,
-ends a span twice, loses a link) and fails unless every broken trace is
-rejected, so that an accepting model is known to be able to say no.
 """
 
 from __future__ import annotations
@@ -39,9 +33,8 @@ sys.path.insert(0, str(HERE.parent))
 from check import observe  # noqa: E402
 
 SEED = ["cities/tokyo", "cities/osaka", "cities/kyoto"]
-LAZY_STEPS = {"app_span", "query.open", "read", "drop", "doc.get"}
-BULK_STEPS = {"app_span", "bulk"}
-LANGS_WITH_LAZY_QUERIES = {"python", "ruby"}
+LAZY_STEPS = {"app_span", "query.open", "read", "close", "drop", "doc.get"}
+LANGS_WITH_LAZY_QUERIES = {"python"}
 
 
 class OutOfScope(Exception):
@@ -55,16 +48,11 @@ class Trace:
     constants: dict[str, Any]
 
 
-# --- From observations to traces -----------------------------------------------------------
-
-
 def _event(kind: str, **fields: Any) -> dict[str, Any]:
-    """Every event has every field, so that TLC can compare any of them."""
     return {"kind": kind, "name": "", "parent": 0, "span": 0, "links": frozenset(), "doc": "", **fields}
 
 
 def _span_events(obs: dict[str, Any], names: set[str]) -> tuple[list[tuple[int, dict[str, Any]]], dict[str, int]]:
-    """Start and end events, with span ids renumbered 1, 2, ... in start order."""
     spans = sorted(obs["spans"], key=lambda s: s["start"])
     ids = {s["id"]: n for n, s in enumerate(spans, start=1)}
     timed = []
@@ -72,12 +60,16 @@ def _span_events(obs: dict[str, Any], names: set[str]) -> tuple[list[tuple[int, 
         name = "app" if span["foreign"] else span["name"]
         if name not in names:
             raise OutOfScope(f"span {span['name']!r}")
-        parent = ids.get(span["parent"], 0) if span["parent"] else 0
+        if span["parent"] is not None and span["parent"] not in ids:
+            raise OutOfScope(f"span {span['name']!r} has unknown parent {span['parent']!r}")
+        parent = ids[span["parent"]] if span["parent"] else 0
         links = frozenset(ids[link] for link in span["links"])
         timed.append((span["start"], _event("start", name=name, parent=parent, links=links)))
-        ended_at = span["end"] if span["end"] is not None else span["start"]
-        for _ in range(span["end_calls"]):
-            timed.append((ended_at, _event("end", span=ids[span["id"]])))
+        if span["end_calls"] > 0:
+            if span["end"] is None:
+                raise OutOfScope(f"span {span['name']!r} ended without an end timestamp")
+            for _ in range(span["end_calls"]):
+                timed.append((span["end"], _event("end", span=ids[span["id"]])))
     return timed, ids
 
 
@@ -93,37 +85,13 @@ def lazy_trace(obs: dict[str, Any]) -> Trace:
             "Queries": frozenset(range(1, max(queries, 1) + 1)),
             "MaxApp": sum(1 for e in events if e["name"] == "app"),
             "MaxOther": sum(1 for e in events if e["name"] == "DocumentReference.Get"),
-            "GcEndsSpans": True,
         },
     )
 
 
-def bulk_trace(obs: dict[str, Any], lang: str) -> Trace:
-    names = {"app", "BulkWriter.Commit", "BatchWrite"}
-    timed, ids = _span_events(obs, names)
-    writes = [w for step in obs["steps"] if step["do"] == "bulk" for w in step.get("writes", [])]
-    for write in writes:
-        parent = ids[write["current"]] if write["current"] else 0
-        timed.append((write["at"], _event("write", doc=write["path"], parent=parent)))
-    caller = any(step.get("batch_thread") == "caller" for step in obs["steps"])
-    events = [e for _, e in sorted(timed, key=lambda t: t[0])] + [_event("finish")]
-    return Trace(
-        "BulkWriter",
-        events,
-        {
-            "Docs": frozenset(w["path"] for w in writes) or frozenset({"none"}),
-            "MaxWrites": len(writes),
-            "MaxBatch": 20,
-            "MaxApp": sum(1 for e in events if e["name"] == "app"),
-            "Workers": 2,
-            "Mode": "caller" if caller else "background",
-            # Ruby and PHP refuse a second write to a document; Python puts it in the next batch.
-            "RejectRepeats": lang != "python",
-        },
-    )
-
-
-# --- Running TLC ---------------------------------------------------------------------------
+def _escape_tla_string(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return f'"{escaped}"'
 
 
 def tla(value: Any) -> str:
@@ -132,7 +100,7 @@ def tla(value: Any) -> str:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, str):
-        return json.dumps(value)
+        return _escape_tla_string(value)
     if isinstance(value, (set, frozenset)):
         return "{" + ", ".join(sorted(tla(v) for v in value)) + "}"
     if isinstance(value, list):
@@ -152,8 +120,8 @@ class Verdict:
 
 def run_tlc(trace: Trace) -> Verdict:
     jar = os.environ.get("TLA2TOOLS_JAR")
-    if not jar:
-        sys.exit("Set TLA2TOOLS_JAR to the path of tla2tools.jar.")
+    if not jar or not Path(jar).is_file():
+        sys.exit("Set TLA2TOOLS_JAR to the path of an existing tla2tools.jar.")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         for name in (trace.model, f"Trace{trace.model}"):
@@ -183,6 +151,7 @@ def run_tlc(trace: Trace) -> Verdict:
             cwd=work,
             capture_output=True,
             text=True,
+            timeout=120,
             check=False,
         )
     out = proc.stdout + proc.stderr
@@ -192,9 +161,6 @@ def run_tlc(trace: Trace) -> Verdict:
     if not found:
         raise RuntimeError(f"TLC failed:\n{out}")
     return Verdict(False, int(found[1]), int(found[2]), out)
-
-
-# --- Scenarios -----------------------------------------------------------------------------
 
 
 def random_lazy_scenario(rng: random.Random) -> dict[str, Any]:
@@ -213,26 +179,13 @@ def random_lazy_scenario(rng: random.Random) -> dict[str, Any]:
                 handle = f"q{handles}"
                 handles += 1
                 out.append({"do": "query.open", "path": "cities", "as": handle})
-                for _ in range(rng.randint(0, 4)):
+                reads = rng.randint(0, 4)
+                for _ in range(reads):
                     out.append({"do": "read", "handle": handle, "count": 1})
-                if rng.random() < 0.5:
-                    out.append({"do": "drop", "handle": handle})
+                out.append({"do": "close" if reads > 0 else "drop", "handle": handle})
         return out
 
     return {"seed": SEED, "steps": steps(0)}
-
-
-def random_bulk_scenario(rng: random.Random) -> dict[str, Any]:
-    writes = []
-    for _ in range(rng.randint(1, 5)):
-        write: dict[str, Any] = {"path": rng.choice(["cities/a", "cities/b", "cities/c"])}
-        if rng.random() < 0.6:
-            write["app_span"] = rng.choice(["first", "second", "third"])
-        writes.append(write)
-    step = {"do": "bulk", "writes": writes}
-    if rng.random() < 0.5:
-        step = {"do": "app_span", "name": "request", "steps": [step]}
-    return {"seed": SEED, "steps": [step]}
 
 
 def uses_only(scenario: dict[str, Any], allowed: set[str]) -> bool:
@@ -243,67 +196,48 @@ def uses_only(scenario: dict[str, Any], allowed: set[str]) -> bool:
 
 
 def scenarios(lang: str, count: int, seed: int) -> list[tuple[str, str, dict[str, Any]]]:
-    """(name, model, scenario) for the fixed scenarios in scope and `count` random ones per model."""
+    if lang not in LANGS_WITH_LAZY_QUERIES:
+        return []
     found = []
     for file in sorted((HERE.parent / "scenarios").glob("*.json")):
         scenario = json.loads(file.read_text())
-        if lang in LANGS_WITH_LAZY_QUERIES and uses_only(scenario, LAZY_STEPS):
+        if uses_only(scenario, LAZY_STEPS):
             found.append((file.stem, "LazyRead", scenario))
-        elif uses_only(scenario, BULK_STEPS):
-            found.append((file.stem, "BulkWriter", scenario))
     rng = random.Random(seed)
     for n in range(count):
-        if lang in LANGS_WITH_LAZY_QUERIES:
-            found.append((f"random-lazy-{n}", "LazyRead", random_lazy_scenario(rng)))
-        found.append((f"random-bulk-{n}", "BulkWriter", random_bulk_scenario(rng)))
+        found.append((f"random-lazy-{n}", "LazyRead", random_lazy_scenario(rng)))
     return found
 
 
-def trace_of(model: str, obs: dict[str, Any], lang: str) -> Trace:
-    return lazy_trace(obs) if model == "LazyRead" else bulk_trace(obs, lang)
-
-
-# --- Breaking traces on purpose ------------------------------------------------------------
-
-
 def broken_versions(trace: Trace) -> list[tuple[str, Trace]]:
-    """Traces that differ from an accepted one in a way the model must not allow."""
     out = []
     events = trace.events
+    span_names: dict[int, str] = {}
+    span_id = 0
+    for e in events:
+        if e["kind"] == "start":
+            span_id += 1
+            span_names[span_id] = e["name"]
     instrumented = [i for i, e in enumerate(events) if e["kind"] == "start" and e["name"] != "app"]
-    ends = [i for i, e in enumerate(events) if e["kind"] == "end"]
+    inst_ends = [i for i, e in enumerate(events) if e["kind"] == "end" and span_names.get(e["span"]) != "app"]
 
     def variant(label: str, change: Any) -> None:
         broken = copy.deepcopy(trace)
         change(broken.events)
         out.append((label, broken))
 
-    if ends:
-        variant("a span never ends", lambda ev: ev.pop(ends[-1]))
-        variant("a span ends twice", lambda ev: ev.insert(ends[0] + 1, dict(ev[ends[0]])))
+    if inst_ends:
+        variant("a span never ends", lambda ev: ev.pop(inst_ends[-1]))
+        variant("a span ends twice", lambda ev: ev.insert(inst_ends[0] + 1, dict(ev[inst_ends[0]])))
     if instrumented:
         first = instrumented[0]
+        first_span_id = sum(1 for e in events[: first + 1] if e["kind"] == "start")
+        other_parent = 0 if events[first]["parent"] != 0 else (first_span_id - 1 if first_span_id > 1 else first_span_id + 1)
         variant(
             "an operation gets another parent",
-            lambda ev: ev[first].update(parent=ev[first]["parent"] + 1 if ev[first]["parent"] == 0 else 0),
+            lambda ev: ev[first].update(parent=other_parent),
         )
-    # The models leave open where batches are cut, so a write whose span is
-    # dropped from one batch's links could have gone into another batch that
-    # references the same span. Drop only a link no other batch references:
-    # then no cut explains the broken trace.
-    batches = [i for i in instrumented if events[i]["name"] == "BulkWriter.Commit"]
-
-    def referenced_elsewhere(i: int, span: int) -> bool:
-        return any(span == events[j]["parent"] or span in events[j]["links"] for j in batches if j != i)
-
-    lonely = [(i, span) for i in batches for span in sorted(events[i]["links"]) if not referenced_elsewhere(i, span)]
-    if lonely:
-        at, span = lonely[0]
-        variant("a batch loses a link", lambda ev: ev[at].update(links=ev[at]["links"] - {span}))
     return out
-
-
-# --- Main ----------------------------------------------------------------------------------
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -321,7 +255,12 @@ def main(argv: list[str] | None = None) -> int:
             if obs.get("unsupported"):
                 print(f"{lang:6} {name}: skipped (not available in {lang})")
                 continue
-            trace = trace_of(model, obs, lang)
+            try:
+                trace = lazy_trace(obs)
+            except OutOfScope as exc:
+                failed = True
+                print(f"{lang:6} {name}: FAILED (out of scope: {exc})")
+                continue
             verdict = run_tlc(trace)
             if verdict.accepted:
                 print(f"{lang:6} {name}: accepted by {model} ({verdict.total} events)")

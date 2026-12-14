@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace OpenTelemetry\Contrib\Instrumentation\Firestore\Internal;
 
+use BadMethodCallException;
 use Google\ApiCore\ServerStream;
 use Throwable;
 
@@ -20,10 +21,9 @@ final class TracedServerStream extends ServerStream
 {
     public function __construct(private readonly ServerStream $inner, private readonly RpcTracker $tracker)
     {
-        // The parent's state is unused: every method delegates to $inner.
+        parent::__construct($inner->getServerStreamingCall());
     }
 
-    #[\Override]
     public function readAll()
     {
         $error = null;
@@ -42,10 +42,14 @@ final class TracedServerStream extends ServerStream
         }
     }
 
-    #[\Override]
     public function getServerStreamingCall()
     {
         return $this->inner->getServerStreamingCall();
+    }
+
+    public function __clone(): void
+    {
+        throw new BadMethodCallException('TracedServerStream cannot be cloned.');
     }
 
     public function __destruct()

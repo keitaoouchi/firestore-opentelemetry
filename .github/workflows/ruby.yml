@@ -19,6 +19,7 @@ defaults:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -35,6 +36,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -72,10 +74,12 @@ jobs:
       - name: Integration tests (real google-cloud-firestore on the emulator)
         if: matrix.integration
         run: |
-          bundle exec appraisal install
           if [ "$LATEST_ONLY" = true ]; then
-            bundle exec appraisal "$(bundle exec appraisal list | tail -n 1)" rake test:integration
+            latest=$(bundle exec appraisal list | tail -n 1)
+            bundle exec appraisal "$latest" install
+            bundle exec appraisal "$latest" rake test:integration
           else
+            bundle exec appraisal install
             bundle exec appraisal rake test:integration
           fi
         env:

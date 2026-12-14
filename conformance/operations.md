@@ -7,7 +7,7 @@ it says what the packages promise, and a change here needs review.
 
 ## How to read a tree
 
-- Each line is one span: its name and its kind (`internal` for operation and batch spans,
+- Each line is one span: its name and its kind (`internal` for operation spans,
   `client` for RPC spans). Indentation shows parent and child; siblings are in start order.
 - A tree holds the spans that started during the step. A span whose parent is not in the tree
   (an application span, or nothing) is a root; where a root's parent must be is I2's business.
@@ -21,8 +21,8 @@ it says what the packages promise, and a change here needs review.
   its client libraries retry some calls on their own.
 - An entry is named after a step, optionally followed by qualifiers that say when it applies:
   - `first`: the first `read` of its lazy query, or the first `tx.get` of its transaction body.
-    A `read` right after a `read` that raised is also first, since it may start the query again
-    (a Ruby `Enumerator` restarts after an exception);
+    A `read` right after a `read` that raised is also first, since a restartable iterator may
+    start the query again;
   - `raises`: the step raises;
   - `no reads` / `no writes`: the transaction body has no `tx.get` / no `tx.set` before the
     step that raises, if one does.
@@ -153,7 +153,17 @@ Query.Get (internal)
 (none)
 ```
 
+#### close
+
+Explicitly closing a started lazy iterator ends its open spans without starting new ones:
+
+```tree
+(none)
+```
+
 #### drop
+
+Dropping an unread lazy iterator sends no RPC and starts no span:
 
 ```tree
 (none)
@@ -170,11 +180,10 @@ Batch.Commit (internal)
 
 ### bulk
 
-One batch span per batch the writer sends (I8 says which span is its parent):
+`BulkWriter` emits `BatchWrite` RPC spans only (no `BulkWriter.Commit` operation span):
 
 ```tree
-BulkWriter.Commit (internal) +
-  BatchWrite (client)
+BatchWrite (client) +
 ```
 
 ## Transactions

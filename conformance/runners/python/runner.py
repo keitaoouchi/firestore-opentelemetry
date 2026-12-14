@@ -1,15 +1,12 @@
 """Runs a conformance scenario against the Python package and prints what it observed.
 
-Run from python/ so that ``tests.fake_firestore`` can be imported:
-
-    python ../conformance/runners/python/runner.py normal < scenario.json
+    python conformance/runners/python/runner.py normal < scenario.json
 
 The observation format is described in conformance/README.md.
 """
 
 from __future__ import annotations
 
-import gc
 import json
 import sys
 import threading
@@ -18,7 +15,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path.cwd()))
+PYTHON_DIR = Path(__file__).resolve().parents[3] / "python"
+sys.path.insert(0, str(PYTHON_DIR))
 
 from google.api_core import exceptions  # noqa: E402
 from google.cloud import firestore  # noqa: E402
@@ -30,6 +28,7 @@ from opentelemetry.instrumentation.firestore import FirestoreInstrumentor  # noq
 from tests.fake_firestore import FakeFirestore  # noqa: E402
 
 APP_SCOPE = "conformance"
+VALID_MODES = ("normal", "uninstrumented", "double")
 
 
 class Unsupported(Exception):
@@ -132,6 +131,8 @@ def _error_type(exc: BaseException) -> str:
 
 class Runner:
     def __init__(self, scenario: dict[str, Any], mode: str) -> None:
+        if mode not in VALID_MODES:
+            raise ValueError(f"unknown mode: {mode!r}")
         self.scenario = scenario
         self.clock = Clock()
         self.recorder = Recorder(self.clock)
@@ -171,13 +172,14 @@ class Runner:
         except Unsupported as exc:
             return {"unsupported": True, "reason": str(exc)}
         self.handles.clear()
-        gc.collect()
+        with self._rpc_lock:
+            rpc_attempts = list(self.rpc_attempts)
         return {
             "language": "python",
             "spans": self.recorder.spans(),
             "steps": self.steps,
-            "rpcs": self.fake.calls,
-            "rpc_attempts": self.rpc_attempts,
+            "rpcs": list(self.fake.calls),
+            "rpc_attempts": rpc_attempts,
         }
 
     def run_steps(self, steps: list[dict[str, Any]], prefix: str) -> None:
@@ -242,9 +244,14 @@ class Runner:
                     record["exhausted"] = True
                     break
             return docs
+        if do == "close":
+            handle = self.handles.pop(step["handle"])
+            close = getattr(handle, "close", None)
+            if callable(close):
+                close()
+            return None
         if do == "drop":
             del self.handles[step["handle"]]
-            gc.collect()
             return None
         if do == "aggregate.get":
             return [[r.value for r in results] for results in db.collection(step["path"]).count().get()]
@@ -284,11 +291,13 @@ class Runner:
         writer = self.db.bulk_writer()
         observed: list[dict[str, Any]] = []
         record["writes"] = observed
-        for write in writes:
-            with self.app_span(write.get("app_span")):
-                observed.append({"current": _current(), "path": write["path"], "at": self.clock.tick()})
-                writer.set(self.db.document(write["path"]), {"n": 1})
-        writer.close()
+        try:
+            for write in writes:
+                with self.app_span(write.get("app_span")):
+                    observed.append({"current": _current(), "path": write["path"], "at": self.clock.tick()})
+                    writer.set(self.db.document(write["path"]), {"n": 1})
+        finally:
+            writer.close()
 
 
 def main() -> None:

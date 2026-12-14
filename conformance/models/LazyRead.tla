@@ -2,13 +2,11 @@
 (***************************************************************************)
 (* The spans of lazy queries, as seen from the caller.                     *)
 (*                                                                         *)
-(* A lazy query (Ruby's Query#get without a block, Python's Query.stream)  *)
-(* returns at once and sends nothing. Its operation span starts at the     *)
-(* first read, with the caller's span at that moment as parent (I2), and   *)
-(* its RPC span starts under it. The caller may read until the results run *)
-(* out, or drop the query part-way; a dropped query's spans are ended when *)
-(* the garbage collector reclaims it, which may happen at any later moment *)
-(* (in Ruby, a finalizer can run between any two steps of other work).     *)
+(* A lazy query (Python's Query.stream) returns at once and sends nothing. *)
+(* Its operation span starts at the first read, with the caller's span at  *)
+(* that moment as parent (I2), and its RPC span starts under it. The       *)
+(* caller may read until exhaustion, explicitly close a started query, or  *)
+(* drop an unread query without sending an RPC.                            *)
 (*                                                                         *)
 (* Around the queries, the caller opens and closes application spans and   *)
 (* runs other, eager operations (a document get), so that every order of   *)
@@ -21,8 +19,7 @@ EXTENDS Naturals, Sequences, FiniteSets
 CONSTANTS
     Queries,        \* the lazy queries the caller may open
     MaxApp,         \* how many application spans the caller may open
-    MaxOther,       \* how many eager operations the caller may run
-    GcEndsSpans     \* FALSE models the Ruby bug fixed in #10: GC ends nothing
+    MaxOther        \* how many eager operations the caller may run
 
 VARIABLES
     spans,      \* Seq of [name, parent, ends]: every span started so far
@@ -37,10 +34,7 @@ VARIABLES
 
 vars == <<spans, ctx, q, op, rpc, other, otherOp, otherRpc, finished>>
 
-\* Lazy query states. "starting" and "ending" are inside one call by the
-\* caller (the first read, the read that finds no more results); "dropped"
-\* means the caller let go of the query and the collector has yet to run.
-QueryStates == {"closed", "opened", "starting", "reading", "ending", "dropped", "done"}
+QueryStates == {"closed", "opened", "starting", "reading", "ending", "done"}
 
 OpNames  == {"Query.Get", "DocumentReference.Get"}
 RpcNames == {"RunQuery", "BatchGetDocuments"}
@@ -93,37 +87,24 @@ RpcStart(x) ==
     /\ q' = [q EXCEPT ![x] = "reading"]
     /\ UNCHANGED <<ctx, op, other, otherOp, otherRpc, finished>>
 
-\* The read that finds no more results ends the RPC, then the operation.
-Exhaust(x) ==
+\* Exhaustion or explicit close() ends the RPC, then the operation.
+CloseOrExhaust(x) ==
     /\ ~Busy /\ q[x] = "reading"
     /\ End(rpc[x])
     /\ q' = [q EXCEPT ![x] = "ending"]
     /\ UNCHANGED <<ctx, op, rpc, other, otherOp, otherRpc, finished>>
 
-ExhaustEnd(x) ==
+CloseOrExhaustEnd(x) ==
     /\ q[x] = "ending"
     /\ End(op[x])
     /\ q' = [q EXCEPT ![x] = "done"]
     /\ UNCHANGED <<ctx, op, rpc, other, otherOp, otherRpc, finished>>
 
-\* The caller lets go of the query: nothing is observed until the collector runs.
-Drop(x) ==
-    /\ ~Busy /\ q[x] \in {"opened", "reading"}
-    /\ q' = [q EXCEPT ![x] = IF q[x] = "opened" THEN "done" ELSE "dropped"]
-    /\ UNCHANGED <<spans, ctx, op, rpc, other, otherOp, otherRpc, finished>>
-
-\* The collector ends the spans of a dropped query, innermost first. It runs
-\* on no particular schedule, so these steps may come between any others.
-GcRpc(x) ==
-    /\ GcEndsSpans /\ q[x] = "dropped" /\ spans[rpc[x]].ends = 0
-    /\ End(rpc[x])
-    /\ UNCHANGED <<ctx, q, op, rpc, other, otherOp, otherRpc, finished>>
-
-GcOp(x) ==
-    /\ GcEndsSpans /\ q[x] = "dropped" /\ spans[rpc[x]].ends > 0
-    /\ End(op[x])
+\* An unread query dropped without reading starts no span.
+DropUnread(x) ==
+    /\ ~Busy /\ q[x] = "opened"
     /\ q' = [q EXCEPT ![x] = "done"]
-    /\ UNCHANGED <<ctx, op, rpc, other, otherOp, otherRpc, finished>>
+    /\ UNCHANGED <<spans, ctx, op, rpc, other, otherOp, otherRpc, finished>>
 
 ---------------------------------------------------------------------------
 \* An eager operation: its spans start and end within one call.
@@ -152,8 +133,8 @@ OtherEnd ==
     /\ UNCHANGED <<ctx, q, op, rpc, otherOp, otherRpc, finished>>
 
 ---------------------------------------------------------------------------
-\* The end of the scenario (invariants.md, Terms): every query has been
-\* released and collected, and the caller is back where it started.
+\* The end of the scenario: every query has been closed/exhausted or dropped
+\* unread, and the caller is back where it started.
 Finish ==
     /\ ~finished /\ ~Busy /\ ctx = <<>>
     /\ \A x \in Queries : q[x] \in {"closed", "done"}
@@ -170,12 +151,12 @@ Init ==
 Next ==
     \/ AppStart \/ AppEnd
     \/ \E x \in Queries :
-        Open(x) \/ FirstRead(x) \/ RpcStart(x) \/ Exhaust(x) \/ ExhaustEnd(x)
-        \/ Drop(x) \/ GcRpc(x) \/ GcOp(x)
+        Open(x) \/ FirstRead(x) \/ RpcStart(x) \/ CloseOrExhaust(x) \/ CloseOrExhaustEnd(x)
+        \/ DropUnread(x)
     \/ OtherStart \/ OtherRpcStart \/ OtherRpcEnd \/ OtherEnd
     \/ Finish
 
-Spec == Init /\ [][Next]_vars /\ \A x \in Queries : WF_vars(GcRpc(x)) /\ WF_vars(GcOp(x))
+Spec == Init /\ [][Next]_vars
 
 ---------------------------------------------------------------------------
 \* What invariants.md promises, stated over the spans alone.
@@ -205,8 +186,5 @@ RpcWithinOperation ==
 \* I3: the instrumentation never leaves its spans in the caller's context.
 ContextHoldsOnlyApplicationSpans ==
     \A k \in DOMAIN ctx : spans[ctx[k]].name = "app"
-
-\* I1, over time: a dropped query's spans are eventually ended.
-DroppedQueriesEnd == \A x \in Queries : (q[x] = "dropped") ~> (q[x] = "done")
 
 =============================================================================

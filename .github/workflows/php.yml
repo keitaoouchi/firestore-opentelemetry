@@ -19,6 +19,7 @@ defaults:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -43,6 +44,7 @@ jobs:
 
   unit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -69,9 +71,14 @@ jobs:
 
       # The unit tests run on a fake transport, so they need no grpc extension.
       - name: Install
+        env:
+          DEPENDENCIES: ${{ matrix.dependencies }}
         run: |
-          composer update --no-interaction --ignore-platform-req=ext-grpc \
-            ${{ matrix.dependencies == 'lowest' && '--prefer-lowest' || '' }}
+          extra=()
+          if [ "$DEPENDENCIES" = "lowest" ]; then
+            extra+=(--prefer-lowest)
+          fi
+          composer update --no-interaction --ignore-platform-req=ext-grpc "${extra[@]}"
           composer show --direct | grep -E "^google/(cloud-firestore|gax) "
 
       - name: Unit and contract tests (fake transport)
@@ -79,6 +86,7 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace OpenTelemetry\Contrib\Instrumentation\Firestore\Internal;
 
+use ArrayAccess;
+use Fiber;
 use Google\ApiCore\Middleware\MiddlewareInterface;
-use Google\Cloud\Core\Iterator\ItemIterator;
 use Google\Cloud\Firestore\DocumentReference;
 use Google\Cloud\Firestore\Transaction;
 use Google\Cloud\Firestore\V1\Client\FirestoreClient as GapicClient;
@@ -14,7 +15,7 @@ use OpenTelemetry\API\Instrumentation\AutoInstrumentation\HookManagerInterface;
 use OpenTelemetry\API\Instrumentation\AutoInstrumentation\NoopHookManager;
 use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\Context\Context;
-use OpenTelemetry\Context\ContextKeyInterface;
+use OpenTelemetry\Context\ScopeInterface;
 use Throwable;
 use WeakMap;
 
@@ -36,21 +37,28 @@ final class Hooks
     /** @var ?WeakMap<GapicClient, true> */
     private static ?WeakMap $clients = null;
 
+    /**
+     * Per-fiber LIFO stack of frames opened by hookCall().
+     * Storing the exact ScopeInterface we activated guarantees the post hook
+     * detaches our own scope even if user code leaks a child scope, and avoids
+     * attaching any sentinel context when instrumentation is disabled.
+     *
+     * @var array<int, list<?array{scope: ScopeInterface, span: SpanInterface, recordDocCount: bool}>>
+     */
+    private static array $active = [];
+
     public static function install(HookManagerInterface $hookManager, Recorder $recorder): void
     {
         self::$recorder = $recorder;
         if (self::$installed || $hookManager instanceof NoopHookManager) {
             return;
         }
-        self::$installed = true;
 
         foreach (Operations::all() as $operation) {
-            match ($operation->shape) {
-                Shape::Call, Shape::Transaction => self::hookCall($hookManager, $operation),
-                Shape::Lazy => self::hookLazy($hookManager, $operation),
-            };
+            self::hookCall($hookManager, $operation);
         }
         self::hookRpcs($hookManager);
+        self::$installed = true;
     }
 
     public static function recorder(): ?Recorder
@@ -66,11 +74,16 @@ final class Hooks
         self::$recorder = null;
     }
 
+    private static function fiberKey(): int
+    {
+        $fiber = Fiber::getCurrent();
+
+        return $fiber !== null ? spl_object_id($fiber) : 0;
+    }
+
     /**
-     * The pre hook starts a span and makes it current; the post hook ends it.
-     *
-     * The pre hook always attaches a context, so the post hook can check
-     * ownership via OWNED before detaching and ending the span it started.
+     * The pre hook starts a span and activates it; the post hook detaches that
+     * exact scope and ends the span.
      */
     private static function hookCall(HookManagerInterface $hookManager, Traced $operation): void
     {
@@ -78,11 +91,15 @@ final class Hooks
             $operation->class,
             $operation->method,
             static function (object $subject, array $params) use ($operation): void {
+                $fiberKey = self::fiberKey();
+                // Push a null slot first so an exception thrown inside the pre hook
+                // cannot cause the paired post hook to pop an enclosing operation's frame.
+                self::$active[$fiberKey][] = null;
+                $index = array_key_last(self::$active[$fiberKey]);
+
                 $context = Context::getCurrent();
                 $recorder = self::$recorder;
                 if ($recorder === null || HookManager::disabled($context)) {
-                    Context::storage()->attach($context->with(self::owned(), ['span' => null, 'name' => '']));
-
                     return;
                 }
                 $name = $operation->spanName($params);
@@ -90,68 +107,41 @@ final class Hooks
                     ? $params[0]
                     : $subject;
                 $extra = $recorder->subjectAttributes($attributeSubject);
-                if ($operation->shape === Shape::Transaction) {
-                    $extra['gcp.firestore.transaction_type'] = 'READ_WRITE';
-                    $extra['gcp.firestore.attempts_allowed'] = (int) ($params[$operation->options]['maxRetries'] ?? 5) + 1;
-                }
                 $span = $recorder->startOperation($name, $recorder->attributes($name, Target::of($subject), $extra));
-                Context::storage()->attach($span->storeInContext($context)->with(self::owned(), ['span' => $span, 'name' => $name]));
+
+                try {
+                    $scope = $span->storeInContext($context)->activate();
+                } catch (Throwable $e) {
+                    $span->end();
+
+                    throw $e;
+                }
+                self::$active[$fiberKey][$index] = [
+                    'scope' => $scope,
+                    'span' => $span,
+                    'recordDocCount' => $operation->shouldRecordDocCount($params),
+                ];
             },
-            static function (object $subject, array $params, mixed $result, ?Throwable $exception) use ($operation): void {
-                $scope = Context::storage()->scope();
-                if ($scope === null) {
+            static function (object $subject, array $params, mixed $result, ?Throwable $exception): void {
+                $fiberKey = self::fiberKey();
+                if (empty(self::$active[$fiberKey])) {
                     return;
                 }
-                $owned = $scope->context()->get(self::owned());
-                if (!is_array($owned)) {
+                $frame = array_pop(self::$active[$fiberKey]);
+                if (self::$active[$fiberKey] === []) {
+                    unset(self::$active[$fiberKey]);
+                }
+                if ($frame === null) {
                     return;
                 }
-                $scope->detach();
-                $span = $owned['span'];
-                if (!$span instanceof SpanInterface) {
-                    return;
-                }
+                $frame['scope']->detach();
+                $span = $frame['span'];
                 if ($exception !== null) {
                     Recorder::recordError($span, $exception);
-                } elseif (($operation->docCount || $owned['name'] === 'Transaction.Get.Document')
-                    && ($count = Recorder::documentCount($result)) !== null
-                ) {
+                } elseif ($frame['recordDocCount'] && ($count = Recorder::documentCount($result)) !== null) {
                     $span->setAttribute('gcp.firestore.doc_count', $count);
                 }
                 $span->end();
-            },
-        );
-    }
-
-    /**
-     * The post hook swaps the returned ItemIterator for one that traces its
-     * iteration. A post hook replaces the return value only when the closure
-     * declares a return type, hence ": mixed".
-     */
-    private static function hookLazy(HookManagerInterface $hookManager, Traced $operation): void
-    {
-        $hookManager->hook(
-            $operation->class,
-            $operation->method,
-            null,
-            static function (object $subject, array $params, mixed $result, ?Throwable $exception) use ($operation): mixed {
-                if ($exception !== null || !$result instanceof ItemIterator || $result instanceof TracedItemIterator) {
-                    return $result;
-                }
-
-                return new TracedItemIterator(
-                    $result,
-                    new LazySpan(static function () use ($subject, $params, $operation): ?SpanInterface {
-                        $recorder = self::$recorder;
-                        if ($recorder === null || HookManager::disabled()) {
-                            return null;
-                        }
-                        $name = $operation->spanName($params);
-                        $attributes = $recorder->attributes($name, Target::of($subject), $recorder->subjectAttributes($subject));
-
-                        return $recorder->startOperation($name, $attributes);
-                    }),
-                );
             },
         );
     }
@@ -166,10 +156,13 @@ final class Hooks
             GapicClient::class,
             '__construct',
             null,
-            static function (GapicClient $client, array $params): void {
+            static function (GapicClient $client, array $params, mixed $result, ?Throwable $exception): void {
+                if ($exception !== null) {
+                    return;
+                }
                 $options = $params[0] ?? [];
-                $endpoint = is_array($options) || $options instanceof \ArrayAccess ? ($options['apiEndpoint'] ?? null) : null;
-                $host = is_string($endpoint) ? $endpoint : Target::DEFAULT_HOST;
+                $endpoint = is_array($options) || $options instanceof ArrayAccess ? ($options['apiEndpoint'] ?? null) : null;
+                $host = is_string($endpoint) && $endpoint !== '' ? $endpoint : null;
                 self::ensureRpcMiddleware($client, $host);
             },
         );
@@ -188,23 +181,13 @@ final class Hooks
         if (isset(self::$clients[$client])) {
             return;
         }
-        $resolvedHost = $host !== null ? Target::normalizeHost($host) : Target::hostOf($client);
-        if ($resolvedHost !== null) {
-            Target::rememberHost($client, $resolvedHost);
-        }
+        $resolvedHost = ($host !== null ? Target::normalizeHost($host) : null)
+            ?? Target::hostOf($client)
+            ?? Target::DEFAULT_HOST;
+        Target::rememberHost($client, $resolvedHost);
         $client->prependMiddleware(
             static fn(callable $next): MiddlewareInterface => new RpcMiddleware($next, $resolvedHost),
         );
         self::$clients[$client] = true;
-    }
-
-    /**
-     * @return ContextKeyInterface<array{span: ?SpanInterface, name: string}>
-     */
-    private static function owned(): ContextKeyInterface
-    {
-        static $key;
-
-        return $key ??= Context::createKey(self::class . '::owned');
     }
 }

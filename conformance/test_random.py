@@ -27,7 +27,10 @@ LANG = os.environ.get("CONFORMANCE_LANG", "python")
 EXAMPLES = int(os.environ.get("CONFORMANCE_EXAMPLES", "25"))
 
 # What each package's target library lacks (see the README's scenario table).
-UNAVAILABLE = {"php": {"query.open", "batch.commit"}}
+UNAVAILABLE = {
+    "php": {"query.open", "read", "close", "batch.commit"},
+    "ruby": {"read", "close"},
+}
 
 KNOWN = {
     invariant
@@ -96,11 +99,14 @@ def steps(draw: st.DrawFn, depth: int = 0) -> list[dict[str, Any]]:
         elif kind == "lazy" and available("query.open"):
             handle = f"q{depth}_{len(out)}"
             out.append({"do": "query.open", "path": "cities", "as": handle})
-            for _ in range(draw(st.integers(min_value=0, max_value=2))):
-                out.append({"do": "read", "handle": handle, "count": 1})
-                if draw(st.booleans()):
-                    out.append(draw(simple_step))
-            if draw(st.booleans()):
+            if available("read"):
+                reads = draw(st.integers(min_value=0, max_value=2))
+                for _ in range(reads):
+                    out.append({"do": "read", "handle": handle, "count": 1})
+                    if draw(st.booleans()):
+                        out.append(draw(simple_step))
+                out.append({"do": "close" if reads > 0 else "drop", "handle": handle})
+            else:
                 out.append({"do": "drop", "handle": handle})
         else:
             out.append(draw(simple_step))

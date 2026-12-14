@@ -35,6 +35,7 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -48,6 +49,13 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           package=${REF_NAME%%/*}
+          case "$package" in
+            ruby|python|php) ;;
+            *)
+              echo "::error::Unexpected package prefix in $REF_NAME."
+              exit 1
+              ;;
+          esac
           version=${REF_NAME#*/v}
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-]?[0-9A-Za-z.]+)?$ ]]; then
             echo "::error::$REF_NAME does not end in a version such as v1.2.3."
@@ -97,6 +105,9 @@ jobs:
             php)
               # composer.json has no version: Composer takes it from the tag.
               actual=$VERSION ;;
+            *)
+              echo "::error::Unexpected package: $PACKAGE"
+              exit 1 ;;
           esac
           if [ "$actual" != "$VERSION" ]; then
             echo "::error::The tag says $VERSION, but $PACKAGE/ is at version ${actual:-<unknown>}."
@@ -131,8 +142,12 @@ jobs:
           path: release-notes.md
 
   mirror-tag:
-    needs: prepare
+    needs: [prepare, build-ruby, publish-ruby, build-python, publish-python]
+    if: >-
+      always() && needs.prepare.result == 'success'
+      && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: mirrors
     permissions:
       contents: read
@@ -195,6 +210,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.package == 'ruby'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     defaults:
@@ -203,7 +219,20 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Verify the tag still exists at this commit
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          deref=$(git ls-remote --tags origin "refs/tags/$REF_NAME^{}" | awk '{print $1}')
+          direct=$(git ls-remote --tags origin "refs/tags/$REF_NAME" | awk '{print $1}')
+          actual_sha=${deref:-$direct}
+          if [ "$actual_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $REF_NAME on origin points to ${actual_sha:-<missing>}, expected $GITHUB_SHA."
+            exit 1
+          fi
 
       - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
@@ -221,12 +250,33 @@ jobs:
   publish-ruby:
     needs: build-ruby
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment:
       name: rubygems
       url: https://rubygems.org/gems/firestore-opentelemetry
     permissions:
+      contents: read
       id-token: write
     steps:
+      - name: Verify the tag still exists at this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          ref_json=$(gh api "repos/$GH_REPO/git/ref/tags/$REF_NAME")
+          obj_type=$(jq -r '.object.type' <<< "$ref_json")
+          actual_sha=$(jq -r '.object.sha' <<< "$ref_json")
+          while [ "$obj_type" = "tag" ]; do
+            tag_json=$(gh api "repos/$GH_REPO/git/tags/$actual_sha")
+            obj_type=$(jq -r '.object.type' <<< "$tag_json")
+            actual_sha=$(jq -r '.object.sha' <<< "$tag_json")
+          done
+          if [ "$actual_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $REF_NAME points to ${actual_sha:-<missing>}, expected $GITHUB_SHA."
+            exit 1
+          fi
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
@@ -249,6 +299,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.package == 'python'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     defaults:
@@ -257,7 +308,20 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Verify the tag still exists at this commit
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          deref=$(git ls-remote --tags origin "refs/tags/$REF_NAME^{}" | awk '{print $1}')
+          direct=$(git ls-remote --tags origin "refs/tags/$REF_NAME" | awk '{print $1}')
+          actual_sha=${deref:-$direct}
+          if [ "$actual_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $REF_NAME on origin points to ${actual_sha:-<missing>}, expected $GITHUB_SHA."
+            exit 1
+          fi
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -277,12 +341,33 @@ jobs:
   publish-python:
     needs: build-python
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment:
       name: pypi
       url: https://pypi.org/project/firestore-opentelemetry/
     permissions:
+      contents: read
       id-token: write
     steps:
+      - name: Verify the tag still exists at this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          ref_json=$(gh api "repos/$GH_REPO/git/ref/tags/$REF_NAME")
+          obj_type=$(jq -r '.object.type' <<< "$ref_json")
+          actual_sha=$(jq -r '.object.sha' <<< "$ref_json")
+          while [ "$obj_type" = "tag" ]; do
+            tag_json=$(gh api "repos/$GH_REPO/git/tags/$actual_sha")
+            obj_type=$(jq -r '.object.type' <<< "$tag_json")
+            actual_sha=$(jq -r '.object.sha' <<< "$tag_json")
+          done
+          if [ "$actual_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $REF_NAME points to ${actual_sha:-<missing>}, expected $GITHUB_SHA."
+            exit 1
+          fi
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
@@ -298,6 +383,7 @@ jobs:
       always() && needs.prepare.result == 'success' && needs.mirror-tag.result == 'success'
       && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -314,6 +400,25 @@ jobs:
         with:
           name: dist
           path: dist/
+
+      - name: Verify the tag still exists at this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          ref_json=$(gh api "repos/$GH_REPO/git/ref/tags/$REF_NAME")
+          obj_type=$(jq -r '.object.type' <<< "$ref_json")
+          actual_sha=$(jq -r '.object.sha' <<< "$ref_json")
+          while [ "$obj_type" = "tag" ]; do
+            tag_json=$(gh api "repos/$GH_REPO/git/tags/$actual_sha")
+            obj_type=$(jq -r '.object.type' <<< "$tag_json")
+            actual_sha=$(jq -r '.object.sha' <<< "$tag_json")
+          done
+          if [ "$actual_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $REF_NAME points to ${actual_sha:-<missing>}, expected $GITHUB_SHA."
+            exit 1
+          fi
 
       - name: Create the GitHub Release
         env:

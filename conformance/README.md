@@ -5,7 +5,7 @@ checker. Every package runs the same scenarios on its own fake Firestore client,
 what it observed in the same JSON shape.
 
 ```
-scenarios/*.json ──► runners/{python,ruby,php} ──► observation (JSON) ──► check.py ──► I1–I9
+scenarios/*.json ──► runners/{python,ruby,php} ──► observation (JSON) ──► check.py ──► I1–I8
 ```
 
 ## Running
@@ -19,7 +19,7 @@ CONFORMANCE_LANG=ruby python -m pytest conformance/test_random.py   # needs hypo
 ```
 
 Each scenario runs three times per language: with the instrumentation enabled once (`normal`),
-enabled twice (`double`, for I5) and not at all (`uninstrumented`, for I9). `CONFORMANCE_PYTHON`
+enabled twice (`double`, for I5) and not at all (`uninstrumented`, for I8). `CONFORMANCE_PYTHON`
 picks the interpreter for the Python runner; it defaults to the one running the checker.
 
 `test_random.py` has Hypothesis build random scenarios from the same steps (50 per language on a
@@ -29,8 +29,9 @@ save that under `scenarios/` so it keeps being checked. Random scenarios tolerat
 that `known-violations.json` lists for the language, since they cannot tell which listed bug they
 hit.
 
-A scenario that uses an API a language does not have (PHP has no lazy queries and no explicit
-write batch) is skipped for that language.
+A scenario that uses an API or mode a language does not support (PHP has no lazy queries and no
+explicit write batch; Ruby skips external `read`/`close` iteration on lazy `Enumerator`s) is
+skipped for that language.
 
 ## What a human reviews
 
@@ -46,10 +47,9 @@ Runners and scenarios are test code; a mistake there shows up as a failing or sk
 
 ## Models
 
-[models/](models/README.md) states two of the hardest parts of the promise, lazy reads and
-BulkWriter batches, as TLA+ state machines. TLC checks every order of events the models allow,
-and `models/trace_check.py` checks that the spans each package records in these scenarios are one
-of those orders.
+[models/](models/README.md) states lazy reads as a TLA+ state machine. TLC checks every order
+of events the model allows, and `models/trace_check.py` checks that the spans Python records in
+these scenarios are one of those orders.
 
 ## Scenario format
 
@@ -63,7 +63,7 @@ application opens.
 | `col.add` | `path` | Adds a document to the collection |
 | `query.get` | `path` | Reads every document of the collection eagerly |
 | `query.each` | `path`, `user_span` | Hands each document to user code that opens `user_span`: a block in Ruby, a loop body elsewhere |
-| `query.open` / `read` / `drop` | `path`, `as` / `handle`, `count` / `handle` | Opens a lazy query, reads `count` documents, releases it and runs the garbage collector |
+| `query.open` / `read` / `close` / `drop` | `path`, `as` / `handle`, `count` / `handle` | Opens a lazy query, reads `count` documents, explicitly closes a started handle, or drops an unread handle |
 | `aggregate.get` | `path` | Counts the documents of the collection |
 | `batch.commit` | `paths` | Commits one write batch |
 | `transaction` | `steps` (`tx.get`, `tx.set`, `tx.fail`) | Runs a read-write transaction; `tx.fail` raises from its body |

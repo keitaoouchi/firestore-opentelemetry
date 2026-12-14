@@ -40,8 +40,7 @@ def valid() -> dict[str, Any]:
             span("rpc", "BatchGetDocuments", "client", "op", 5, 6),
             span("w1", "first", "internal", None, 10, 12, foreign=True),
             span("w2", "second", "internal", None, 13, 15, foreign=True),
-            span("bulk", "BulkWriter.Commit", "internal", "w1", 16, 18, links=["w2"]),
-            span("bw", "BatchWrite", "client", "bulk", 17, 17),
+            span("bw", "BatchWrite", "client", None, 17, 17),
         ],
         "steps": [
             step("0", "app_span", 2, 21, None),
@@ -212,13 +211,22 @@ class CheckerTest(unittest.TestCase):
         self.assertIn("I5", invariants(obs, scenario=SCENARIO))
 
     def test_i5_a_language_tree_replaces_the_shared_one(self) -> None:
+        scenario = copy.deepcopy(SCENARIO)
+        scenario["steps"][0]["steps"][0]["do"] = "doc.delete"
         obs = valid()
         obs["language"] = "python"
         obs["steps"][1]["do"] = "doc.delete"
         find(obs, "op")["name"] = "DocumentReference.Delete"
         find(obs, "rpc")["name"] = "Commit"
-        self.assertNotIn("I5", invariants(obs, scenario=SCENARIO))
+        self.assertNotIn("I5", invariants(obs, scenario=scenario))
         obs["language"] = "ruby"
+        self.assertIn("I5", invariants(obs, scenario=scenario))
+
+    def test_i5_step_do_mismatch_against_scenario(self) -> None:
+        obs = valid()
+        obs["steps"][1]["do"] = "doc.delete"
+        find(obs, "op")["name"] = "DocumentReference.Delete"
+        find(obs, "rpc")["name"] = "Commit"
         self.assertIn("I5", invariants(obs, scenario=SCENARIO))
 
     def test_i5_a_transaction_has_no_reads_after_its_body_raises(self) -> None:
@@ -312,38 +320,17 @@ class CheckerTest(unittest.TestCase):
         }
         self.assertIn("I7", invariants(obs))
 
-    def test_i8_a_batch_parented_to_the_wrong_write(self) -> None:
+    def test_i2_background_bulk_rpc_has_no_parent(self) -> None:
         obs = valid()
-        bulk = find(obs, "bulk")
-        bulk["parent"], bulk["links"] = "w2", ["w1"]
-        self.assertIn("I8", invariants(obs))
+        find(obs, "bw")["parent"] = "w1"
+        self.assertIn("I2", invariants(obs))
 
-    def test_i8_a_missing_link(self) -> None:
-        obs = valid()
-        find(obs, "bulk")["links"] = []
-        self.assertIn("I8", invariants(obs))
-
-    def test_i8_a_batch_committed_by_the_caller_is_parented_to_the_caller(self) -> None:
-        obs = valid()
-        obs["steps"][2]["batch_thread"] = "caller"
-        self.assertIn("I8", invariants(obs))
-        find(obs, "bulk")["parent"] = None
-        find(obs, "bulk")["links"] = []
-        self.assertNotIn("I8", invariants(obs))
-
-    def test_i8_a_caller_batch_with_links_fails(self) -> None:
-        obs = valid()
-        obs["steps"][2]["batch_thread"] = "caller"
-        find(obs, "bulk")["parent"] = None
-        self.assertIn("I8", invariants(obs))
-
-    def test_i8_a_caller_threshold_flush_uses_triggering_write_span(self) -> None:
+    def test_i2_caller_bulk_rpc_uses_triggering_write_span(self) -> None:
         obs = {
             "spans": [
                 span("w1", "first", "internal", None, 2, 4, foreign=True),
                 span("w2", "second", "internal", None, 6, 12, foreign=True),
-                span("bulk", "BulkWriter.Commit", "internal", "w2", 8, 10),
-                span("bw", "BatchWrite", "client", "bulk", 9, 9),
+                span("bw", "BatchWrite", "client", "w2", 9, 9),
             ],
             "steps": [
                 step("0", "bulk", 1, 15, None, batch_thread="caller",
@@ -351,22 +338,29 @@ class CheckerTest(unittest.TestCase):
             ],
             "rpcs": ["BatchWrite"],
         }
-        self.assertNotIn("I8", invariants(obs))
+        self.assertNotIn("I2", invariants(obs))
+        find(obs, "bw")["parent"] = None
+        self.assertIn("I2", invariants(obs))
 
-    def test_i9_different_exhausted_flag(self) -> None:
+    def test_i8_different_exhausted_flag(self) -> None:
         plain = copy.deepcopy(valid())
         plain["steps"][1]["exhausted"] = True
-        self.assertIn("I9", invariants(valid(), uninstrumented=plain))
+        self.assertIn("I8", invariants(valid(), uninstrumented=plain))
 
-    def test_i9_an_extra_rpc(self) -> None:
+    def test_i8_an_extra_rpc(self) -> None:
         plain = copy.deepcopy(valid())
         plain["rpcs"] = ["BatchWrite"]
-        self.assertIn("I9", invariants(valid(), uninstrumented=plain))
+        self.assertIn("I8", invariants(valid(), uninstrumented=plain))
 
-    def test_i9_a_different_result(self) -> None:
+    def test_i8_a_different_result(self) -> None:
         plain = valid()
         plain["steps"][1]["result"] = {"exists": False}
-        self.assertIn("I9", invariants(valid(), uninstrumented=plain))
+        self.assertIn("I8", invariants(valid(), uninstrumented=plain))
+
+    def test_i8_different_step_count_does_not_crash(self) -> None:
+        plain = copy.deepcopy(valid())
+        plain["steps"].pop()
+        self.assertIn("I8", invariants(valid(), uninstrumented=plain))
 
 
 if __name__ == "__main__":

@@ -55,14 +55,16 @@ runs:
           echo "::error::The secret $SECRET_NAME is not set. Add a deploy key with write access to $MIRROR and store its private key as $SECRET_NAME in the mirrors environment."
           exit 1
         fi
-        trap 'rm -f ~/.ssh/mirror_key' EXIT
-        mkdir -p ~/.ssh
-        printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/mirror_key
-        chmod 600 ~/.ssh/mirror_key
+        ssh_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/ssh.XXXXXX")
+        trap 'rm -rf "$ssh_dir"' EXIT
+        (
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/mirror_key"
+        )
         # GitHub's published host key, pinned rather than fetched with ssh-keyscan:
         # https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
-        echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > ~/.ssh/known_hosts
-        export GIT_SSH_COMMAND="ssh -i ~/.ssh/mirror_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+        echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$ssh_dir/known_hosts"
+        export GIT_SSH_COMMAND="ssh -i $ssh_dir/mirror_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts"
         # No --force: if the mirror has commits that are not in the split, the push
         # fails instead of discarding them.
         git push "git@github.com:$MIRROR.git" "$COMMIT:$TARGET"

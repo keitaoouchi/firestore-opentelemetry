@@ -17,7 +17,6 @@ use OpenTelemetry\API\Trace\TracerInterface;
 use OpenTelemetry\Context\ContextInterface;
 use OpenTelemetry\Contrib\Instrumentation\Firestore\FirestoreAttributes;
 use OpenTelemetry\Contrib\Instrumentation\Firestore\FirestoreConfiguration;
-use OpenTelemetry\Contrib\Instrumentation\Firestore\RpcSpans;
 use OpenTelemetry\SemConv\Attributes\DbAttributes;
 use OpenTelemetry\SemConv\Attributes\ErrorAttributes;
 use Throwable;
@@ -40,11 +39,6 @@ final class Recorder
         public readonly TracerInterface $tracer,
         public readonly FirestoreConfiguration $config,
     ) {}
-
-    public function rpcsAsEvents(): bool
-    {
-        return $this->config->rpcSpans === RpcSpans::Event;
-    }
 
     /**
      * Common attributes, then $extra, then the user's, which win.
@@ -134,7 +128,7 @@ final class Recorder
     {
         return match (true) {
             $result instanceof QuerySnapshot => $result->size(),
-            $result instanceof DocumentSnapshot => 1,
+            $result instanceof DocumentSnapshot => $result->exists() ? 1 : 0,
             is_countable($result) => count($result),
             default => null,
         };

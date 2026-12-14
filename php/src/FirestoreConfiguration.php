@@ -10,16 +10,19 @@ use OpenTelemetry\API\Instrumentation\AutoInstrumentation\InstrumentationConfigu
  * Settings for the Firestore instrumentation.
  *
  * Read from environment variables (OTEL_PHP_INSTRUMENTATION_FIRESTORE_*) or
- * from the SDK's configuration file (instrumentation/development.php.firestore).
+ * passed programmatically when registering the instrumentation.
  */
 final class FirestoreConfiguration implements InstrumentationConfiguration
 {
+    /** Value for the peer.service attribute. */
+    public readonly ?string $peerService;
+
     public function __construct(
         public readonly bool $enabled = true,
-        public readonly RpcSpans $rpcSpans = RpcSpans::Span,
         /** Adds gcp.firestore.document_path. Off by default: paths often contain user IDs. */
         public readonly bool $recordDocumentPaths = false,
-        /** Value for the peer.service attribute. */
-        public readonly ?string $peerService = null,
-    ) {}
+        ?string $peerService = null,
+    ) {
+        $this->peerService = ($peerService === null || $peerService === '') ? null : $peerService;
+    }
 }

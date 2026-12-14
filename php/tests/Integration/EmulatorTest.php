@@ -69,8 +69,7 @@ final class EmulatorTest extends TestCase
               RunQuery
             AggregationQuery.Get
               RunAggregationQuery
-            CollectionReference.ListDocuments
-              ListDocuments
+            ListDocuments
             TREE, $this->tree());
         self::assertSame(1, $this->span('Query.Get')->getAttributes()->get('gcp.firestore.doc_count'));
     }
@@ -110,10 +109,8 @@ final class EmulatorTest extends TestCase
         $writer->close();
 
         self::assertSame(<<<TREE
-            BulkWriter.Commit
-              BatchWrite
-            BulkWriter.Commit
-              BatchWrite
+            BatchWrite
+            BatchWrite
             TREE, $this->tree());
     }
 

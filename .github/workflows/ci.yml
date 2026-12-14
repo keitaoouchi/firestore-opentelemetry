@@ -28,6 +28,7 @@ concurrency:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       ruby: ${{ steps.diff.outputs.ruby }}
       python: ${{ steps.diff.outputs.python }}
@@ -114,6 +115,7 @@ jobs:
     needs: [changes, ruby, python, php, conformance]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Sum up
         env:

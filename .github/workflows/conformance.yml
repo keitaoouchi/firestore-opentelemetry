@@ -21,6 +21,7 @@ permissions:
 jobs:
   checker:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -39,6 +40,7 @@ jobs:
   # each deliberately broken model yields a counter-example.
   models:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -55,6 +57,7 @@ jobs:
 
   scenarios:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -101,7 +104,9 @@ jobs:
         run: composer update --no-interaction --ignore-platform-req=ext-grpc
 
       - name: Run the scenarios
-        run: python conformance/check.py --lang ${{ matrix.lang }}
+        env:
+          CONFORMANCE_LANG: ${{ matrix.lang }}
+        run: python conformance/check.py --lang "$CONFORMANCE_LANG"
 
       - name: Install Hypothesis
         run: pip install hypothesis pytest
@@ -116,10 +121,13 @@ jobs:
         run: python -m pytest test_random.py -p no:cacheprovider
 
       - uses: ./.github/actions/tla2tools
+        if: matrix.lang == 'python'
 
-      # The recorded spans must be a behaviour of the models; --self-test also
+      # The recorded spans must be a behaviour of LazyRead.tla; --self-test also
       # requires every deliberately broken trace to be rejected.
-      - name: Validate traces against the models
-        run: >-
-          python conformance/models/trace_check.py --lang ${{ matrix.lang }} --self-test
-          --random ${{ inputs.examples >= 1000 && 50 || 5 }}
+      - name: Validate traces against the model
+        if: matrix.lang == 'python'
+        env:
+          CONFORMANCE_LANG: ${{ matrix.lang }}
+          RANDOM_COUNT: ${{ inputs.examples >= 1000 && 50 || 5 }}
+        run: python conformance/models/trace_check.py --lang "$CONFORMANCE_LANG" --self-test --random "$RANDOM_COUNT"

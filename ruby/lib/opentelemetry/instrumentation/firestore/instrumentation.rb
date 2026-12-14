@@ -9,14 +9,16 @@ module OpenTelemetry
         MINIMUM_VERSION = Gem::Version.new('2.13.0')
 
         present { defined?(::Google::Cloud::Firestore::Service) }
-        compatible { Gem::Version.new(::Google::Cloud::Firestore::VERSION) >= MINIMUM_VERSION }
+        compatible do
+          defined?(::Google::Cloud::Firestore::VERSION) &&
+            Gem::Version.new(::Google::Cloud::Firestore::VERSION) >= MINIMUM_VERSION
+        end
 
         install do |_config|
           require_relative 'patches'
           Patches.apply
         end
 
-        option :rpc_spans,             default: :span, validate: %i[span event]
         option :peer_service,          default: nil,   validate: :string
         option :record_document_paths, default: false, validate: :boolean
       end

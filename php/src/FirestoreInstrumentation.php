@@ -29,7 +29,6 @@ final class FirestoreInstrumentation implements Instrumentation
     public const NAME = 'firestore';
     public const SCOPE = 'io.opentelemetry.contrib.php.firestore';
 
-    #[\Override]
     public function register(HookManagerInterface $hookManager, ConfigProperties $configuration, Context $context): void
     {
         $config = $configuration->get(FirestoreConfiguration::class) ?? new FirestoreConfiguration();
@@ -49,8 +48,10 @@ final class FirestoreInstrumentation implements Instrumentation
 
     private static function version(): ?string
     {
-        return class_exists(InstalledVersions::class)
-            ? InstalledVersions::getPrettyVersion('keitaoouchi/firestore-opentelemetry')
-            : null;
+        if (!class_exists(InstalledVersions::class) || !InstalledVersions::isInstalled('keitaoouchi/firestore-opentelemetry')) {
+            return null;
+        }
+
+        return InstalledVersions::getPrettyVersion('keitaoouchi/firestore-opentelemetry');
     }
 }

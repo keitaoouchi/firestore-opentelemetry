@@ -50,6 +50,8 @@ final class FakeTransport implements TransportInterface
     /** @var ?Closure(string, bool): void */
     public ?Closure $onCall = null;
 
+    public ?string $hostname = null;
+
     /** @var array<string, Closure(Message): (Message|list<Message>|ApiException)> */
     private array $handlers = [];
 
@@ -59,6 +61,17 @@ final class FakeTransport implements TransportInterface
     public function on(string $rpc, Closure $handler): self
     {
         $this->handlers[$rpc] = $handler;
+
+        return $this;
+    }
+
+    public function failNext(string $rpc, ApiException $error): self
+    {
+        $this->handlers[$rpc] = function () use ($rpc, $error): ApiException {
+            unset($this->handlers[$rpc]);
+
+            return $error;
+        };
 
         return $this;
     }

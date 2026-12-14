@@ -8,16 +8,12 @@ use Closure;
 use Google\ApiCore\Call;
 use Google\ApiCore\Middleware\MiddlewareInterface;
 use Google\ApiCore\ServerStream;
-use Google\Cloud\Firestore\V1\BeginTransactionRequest;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Promise\PromiseInterface;
 use OpenTelemetry\API\Instrumentation\AutoInstrumentation\HookManager;
-use OpenTelemetry\API\Trace\Span;
-use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\Context\Context;
 use Throwable;
-use WeakMap;
 
 /**
  * A gax middleware that records every RPC attempt of the generated client.
@@ -29,9 +25,6 @@ use WeakMap;
  */
 final class RpcMiddleware implements MiddlewareInterface
 {
-    /** @var ?WeakMap<SpanInterface, array<string, true>> */
-    private static ?WeakMap $retriedTransactions = null;
-
     /** @var Closure(Call, array<mixed>): mixed */
     private readonly Closure $next;
 
@@ -47,7 +40,6 @@ final class RpcMiddleware implements MiddlewareInterface
     /**
      * @param array<string, mixed> $options
      */
-    #[\Override]
     public function __invoke(Call $call, array $options)
     {
         $recorder = Hooks::recorder();
@@ -60,28 +52,14 @@ final class RpcMiddleware implements MiddlewareInterface
         $rpc = $slash === false ? $method : substr($method, $slash + 1);
         $request = $call->getMessage();
 
-        // runTransaction retries an aborted transaction by beginning a new one
-        // that names the previous one; deduplicate if gax retries BeginTransaction.
-        if ($request instanceof BeginTransactionRequest) {
-            $retryTx = $request->getOptions()?->getReadWrite()?->getRetryTransaction();
-            if (is_string($retryTx) && $retryTx !== '') {
-                self::recordTransactionRetry($retryTx);
-            }
-        }
-
-        if ($recorder->rpcsAsEvents()) {
-            $tracker = RpcTracker::events(Span::getCurrent(), $rpc);
-            $scope = null;
-        } else {
-            $span = $recorder->startSpan(
-                $rpc,
-                SpanKind::KIND_CLIENT,
-                $recorder->attributes($rpc, Target::ofRequest($request, $this->host)),
-            );
-            $tracker = RpcTracker::span($span, $rpc);
-            // Current while the call starts, so transport-level instrumentation nests underneath.
-            $scope = $span->storeInContext(Context::getCurrent())->activate();
-        }
+        $span = $recorder->startSpan(
+            $rpc,
+            SpanKind::KIND_CLIENT,
+            $recorder->attributes($rpc, Target::ofRequest($request, $this->host)),
+        );
+        $tracker = new RpcTracker($span);
+        // Current while the call starts, so transport-level instrumentation nests underneath.
+        $scope = $span->storeInContext(Context::getCurrent())->activate();
 
         try {
             $result = ($this->next)($call, $options);
@@ -90,7 +68,7 @@ final class RpcMiddleware implements MiddlewareInterface
 
             throw $e;
         } finally {
-            $scope?->detach();
+            $scope->detach();
         }
 
         if ($result instanceof PromiseInterface) {
@@ -115,21 +93,5 @@ final class RpcMiddleware implements MiddlewareInterface
         $tracker->end();
 
         return $result;
-    }
-
-    private static function recordTransactionRetry(string $retryTransaction): void
-    {
-        $current = Span::getCurrent();
-        if (!$current->isRecording()) {
-            return;
-        }
-        self::$retriedTransactions ??= new WeakMap();
-        $seen = self::$retriedTransactions[$current] ?? [];
-        if (isset($seen[$retryTransaction])) {
-            return;
-        }
-        $seen[$retryTransaction] = true;
-        self::$retriedTransactions[$current] = $seen;
-        $current->addEvent('Initiate transaction retry');
     }
 }

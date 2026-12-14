@@ -33,12 +33,12 @@ Things to look for:
 
 - **The transaction is retried.** For the first order, a concurrent `POST /admin/restock` request
   holds the same product, so Firestore aborts the checkout's first commit with `ABORTED`. The
-  failed `Transaction.Commit` and its `Commit` RPC record the error, and `Transaction.Run` gets an
-  `Initiate transaction retry` event and a second round of reads and a commit. Since the retry
-  succeeded, `Transaction.Run` itself is not an error.
-- **BulkWriter work stays in the request's trace.** BulkWriter sends its batches from background
-  threads, where no span is current. Each `BulkWriter.Commit` is still a child of `POST /checkout`,
-  and carries the `app.customer_id` and `app.order_id` attributes set with `with_attributes`.
+  failed `Transaction.Commit` and its `Commit` RPC record the error, followed by a second round
+  of reads and a commit under `Transaction.Run`. Since the retry succeeded, `Transaction.Run`
+  itself is not an error.
+- **BulkWriter emits RPC spans.** BulkWriter sends its `BatchWrite` RPCs from background worker
+  threads, so each batch appears as a `BatchWrite` client span without cross-thread context
+  injection.
 - **The query span covers iteration.** `Query.Get` starts when the results are first iterated,
   because that is when google-cloud-firestore sends `RunQuery`.
 
@@ -60,6 +60,5 @@ FIRESTORE_EMULATOR_HOST=127.0.0.1:8086 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.
   bundle exec ruby checkout.rb
 ```
 
-`checkout.rb` adds an `Authorization: Bearer owner` header to every RPC, because the emulator
-accepts `BatchWrite`, which BulkWriter sends, only from an owner. Remove that block to run it
-against real Firestore.
+`checkout.rb` adds an `Authorization: Bearer owner` header only when `FIRESTORE_EMULATOR_HOST`
+is set, because the emulator accepts `BatchWrite`, which BulkWriter sends, only from an owner.

@@ -14,24 +14,11 @@ module OpenTelemetry
       # Each declaration defines a same-named method on the extending module.
       # Once that module is prepended, the wrapper runs first and calls `super`
       # to reach the original implementation.
-      #
-      # - Aliases are listed explicitly. `alias` copies the method body at
-      #   definition time, so wrapping only the original name leaves calls
-      #   through the alias uninstrumented.
-      # - `lazy: true` is for methods that return `enum_for(...)` when called
-      #   without a block. Block-less calls pass straight through; the span
-      #   starts only when the Enumerator is iterated and the method is
-      #   re-invoked with a block. It may also be a Proc that receives the
-      #   method's positional arguments, for methods that are lazy only for
-      #   some arguments (Transaction#get is eager for a document, lazy for a query).
-      # - `as:` is either a span name or a Proc that receives the positional
-      #   arguments and returns one.
-      # - `attributes:` are static attributes added to every span of the method.
       module Patch
-        def traces(*method_names, as:, lazy: false, counts: nil, path: false, target: false, attributes: nil)
+        def traces(*method_names, as:, lazy: false, counts: nil, path: false, target: false)
           method_names.each do |method_name|
             traced_methods[method_name] = as
-            define_traced_method(method_name, as, lazy: lazy, counts: counts, path: path, target: target, attributes: attributes)
+            define_traced_method(method_name, as, lazy: lazy, counts: counts, path: path, target: target)
           end
         end
 
@@ -51,34 +38,16 @@ module OpenTelemetry
 
         private
 
-        def define_traced_method(method_name, span_name, lazy:, counts:, path:, target:, attributes:)
+        def define_traced_method(method_name, span_name, lazy:, counts:, path:, target:)
           define_method(method_name) do |*args, **kwargs, &block|
             lazy_call = lazy && (lazy == true || lazy.call(*args))
-            return LazyRead.wrap(super(*args, **kwargs, &block), receiver: self) if block.nil? && lazy_call
+            return super(*args, **kwargs, &block) if block.nil? && lazy_call
 
             name = span_name.is_a?(String) ? span_name : span_name.call(*args)
-            extra = attributes.respond_to?(:call) ? attributes.call(*args, **kwargs) : attributes
             subject = target && !args.empty? ? args.first : self
             record_path = path.respond_to?(:call) ? path.call(*args) : path
 
-            if lazy_call && (root = LazyRead.consume_enumerating(self))
-              return LazyRead.traverse(
-                root,
-                span_name: name,
-                receiver: self,
-                target: subject,
-                counts: counts,
-                path: record_path,
-                attributes: extra
-              ) do |state, caller_context|
-                super(*args, **kwargs) do |*yielded|
-                  state.record_yield!
-                  LazyRead.yield_from_operation(caller_context) { block.call(*yielded) }
-                end
-              end
-            end
-
-            SpanRecorder.operation(name, receiver: self, target: subject, path: record_path, attributes: extra) do |span, owned|
+            SpanRecorder.operation(name, receiver: self, target: subject, path: record_path) do |span, owned|
               count = 0
               begin
                 if block
