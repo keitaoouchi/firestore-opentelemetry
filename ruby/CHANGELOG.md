@@ -1,13 +1,14 @@
 # Release History: firestore-opentelemetry
 
-### Unreleased
+### v0.2.0 / 2026-12-14
 
 * REMOVED: `:rpc_spans` option (RPC spans are always emitted), `BulkWriter.Commit` operation spans
   and cross-thread context propagation (`BulkWriter` emits `BatchWrite` RPC spans only),
   `Initiate transaction retry` span events, and external `Enumerator#next` / derived `Enumerator` /
   GC finalizer wrapping (block-less lazy calls return the upstream `Enumerator` untouched).
 * FIXED: Context immutability (frozen attributes and `object_id`-based receiver tracking),
-  per-enumeration error tracking in streaming RPCs, and IPv6 host normalization.
+  per-enumeration user-error isolation in streaming RPCs, `AggregateQuery` compatibility with
+  google-cloud-firestore 2.13, and IPv6 host normalization.
 
 ### v0.1.0 / 2026-12-13
 
