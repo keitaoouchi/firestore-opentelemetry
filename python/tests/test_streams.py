@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import gc
-from types import SimpleNamespace
+import inspect
 
 from google.cloud.firestore_v1.query_profile import ExplainOptions, QueryExplainError
 from opentelemetry.test.test_base import TestBase
@@ -16,9 +15,7 @@ from opentelemetry import trace
 from opentelemetry.instrumentation.firestore import FirestoreInstrumentor
 from opentelemetry.instrumentation.firestore._recorder import OperationState
 from opentelemetry.instrumentation.firestore._streams import (
-    EventTracker,
-    PendingAsyncStream,
-    SpanTracker,
+    StreamTracker,
     TrackedAsyncStream,
     TrackedStream,
     in_lazy_operation,
@@ -220,24 +217,45 @@ class TestQueryStream(TestBase):
 
         asyncio.run(run())
 
-    def test_abandoned_async_stream_after_loop_close_finishes_via_gc(self) -> None:
-        async def open_and_read_one() -> None:
-            with self.tracer.start_as_current_span("abandoned"):
-                stream = self.async_cities.stream()
-                await stream.__anext__()
-                # Intentionally drop stream without aclose or shutdown_asyncgens.
+    def test_async_streaming_rpc_returns_real_coroutine_for_create_task(self) -> None:
+        async def run() -> None:
+            gapic = self.fake.async_client._firestore_api
+            coro = gapic.run_query(
+                request={
+                    "parent": "projects/demo-project/databases/(default)/documents",
+                    "structured_query": {"from": [{"collection_id": "cities"}]},
+                }
+            )
+            self.assertTrue(inspect.iscoroutine(coro))
+            self.assertEqual(self.get_finished_spans(), [])
+            task = asyncio.create_task(coro)
+            stream = await task
+            items = [item async for item in stream]
+            self.assertEqual(len(items), 2)
+            (rpc,) = self.spans_named("RunQuery")
+            self.assertEqual(rpc.attributes["gcp.firestore.response_count"], 2)
 
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(open_and_read_one())
-        finally:
-            loop.close()
-        gc.collect()
+        asyncio.run(run())
 
-        (rpc,) = self.spans_named("RunQuery")
-        (query,) = self.spans_named("Query.Get")
-        self.assertLessEqual(rpc.end_time, query.end_time)
-        self.assertEqual(query.attributes["gcp.firestore.doc_count"], 1)
+    def test_async_streaming_rpc_preserves_sync_validation_and_request_snapshot(self) -> None:
+        gapic = self.fake.async_client._firestore_api
+        with self.assertRaises(ValueError):
+            gapic.run_query(request={"unknown_field": 1})
+        self.assertEqual(self.get_finished_spans(), [])
+
+        async def run() -> None:
+            req = {
+                "parent": "projects/demo-project/databases/(default)/documents",
+                "structured_query": {"from": [{"collection_id": "cities"}]},
+            }
+            coro = gapic.run_query(request=req)
+            req["parent"] = "projects/mutated/databases/(default)/documents"
+            stream = await coro
+            _ = [item async for item in stream]
+            (rpc,) = self.spans_named("RunQuery")
+            self.assertEqual(rpc.attributes["gcp.firestore.settings.project_id"], "demo-project")
+
+        asyncio.run(run())
 
     def test_sync_lazy_span_send_throw_passthrough_and_close_errors(self) -> None:
         recorded_counts: list[int] = []
@@ -354,7 +372,9 @@ class TestQueryStream(TestBase):
             await gen.aclose()
             with self.assertRaises(KeyError):
                 await gen.athrow(KeyError("after-done"))
-            with self.assertRaises(StopAsyncIteration):
+            with self.assertRaises(KeyError):
+                await gen.athrow(KeyError)
+            with self.assertRaises(KeyError):
                 await gen.athrow(KeyError, KeyError("two-args"))
 
             # asend + aclose before first pull + passthrough mode.
@@ -394,14 +414,12 @@ class TestQueryStream(TestBase):
 
     def test_tracked_stream_and_operation_state_lifecycle(self) -> None:
         state = OperationState(lazy=False)
-        op_span = self.tracer.start_span("op")
-        t1 = SpanTracker(self.tracer.start_span("rpc1"))
-        t2 = EventTracker(op_span, "RunQuery")
+        t1 = StreamTracker(self.tracer.start_span("rpc1"))
+        t2 = StreamTracker(self.tracer.start_span("rpc2"))
         state.register(t1)
         state.register(t2)
         self.assertIs(t1._owner, state)
 
-        # getattr and close() forward and abort without emitting Completed event.
         raw_closed: list[bool] = []
 
         class _SyncRaw:
@@ -432,29 +450,23 @@ class TestQueryStream(TestBase):
             def __next__(self):
                 raise _Fatal("stop")
 
-        t3 = SpanTracker(self.tracer.start_span("rpc3"))
+        t3 = StreamTracker(self.tracer.start_span("rpc3"))
         state.register(t3)
         with self.assertRaises(_Fatal):
             next(TrackedStream(_FatalIter(), t3))
         self.assertEqual(self.spans_named("rpc3")[0].status.status_code, trace.StatusCode.UNSET)
 
-        # Remaining event tracker ends aborted via end_children(aborted=True): no Completed event.
         t2.item()
         state.end_children(aborted=True)
-        op_span.end()
-        op_finished = self.spans_named("op")[0]
-        event_names = [e.name for e in op_finished.events]
-        self.assertIn("Firestore.RunQuery: Start", event_names)
-        self.assertIn("Firestore.RunQuery: First response received", event_names)
-        self.assertNotIn("Firestore.RunQuery: Completed", event_names)
+        self.assertEqual(self.spans_named("rpc2")[0].attributes["gcp.firestore.response_count"], 1)
 
         # Registering after ended is ignored.
-        t4 = SpanTracker(self.tracer.start_span("rpc4"))
+        t4 = StreamTracker(self.tracer.start_span("rpc4"))
         state.register(t4)
         self.assertIsNone(t4._owner)
         t4.end()
 
-    def test_tracked_async_stream_and_pending_stream_edges(self) -> None:
+    def test_tracked_async_stream_edges(self) -> None:
         async def run() -> None:
             closed: list[str] = []
 
@@ -470,19 +482,28 @@ class TestQueryStream(TestBase):
                 async def aclose(self):
                     closed.append("aclose")
 
-            # TrackedAsyncStream.aclose before and after first pull + getattr.
-            t1 = SpanTracker(self.tracer.start_span("rpc.before"))
+                def cancel(self):
+                    closed.append("cancel")
+                    return True
+
+            # TrackedAsyncStream.aclose before and after first pull + getattr + cancel.
+            t1 = StreamTracker(self.tracer.start_span("rpc.before"))
             s1 = TrackedAsyncStream(_AsyncRaw(), t1)
             self.assertEqual(s1.tag, "ok")
             await s1.aclose()
             self.assertEqual(closed, ["aclose"])
             self.assertEqual(self.spans_named("rpc.before")[0].attributes["gcp.firestore.response_count"], 0)
 
-            t2 = SpanTracker(self.tracer.start_span("rpc.after"))
+            t2 = StreamTracker(self.tracer.start_span("rpc.after"))
             s2 = TrackedAsyncStream(_AsyncRaw(), t2)
             self.assertEqual(await s2.__anext__(), "item")
             await s2.aclose()
             self.assertEqual(self.spans_named("rpc.after")[0].attributes["gcp.firestore.response_count"], 1)
+
+            t_cancel = StreamTracker(self.tracer.start_span("rpc.cancel"))
+            s_cancel = TrackedAsyncStream(_AsyncRaw(), t_cancel)
+            self.assertTrue(s_cancel.cancel())
+            self.assertEqual(self.spans_named("rpc.cancel")[0].attributes["gcp.firestore.response_count"], 0)
 
             # BaseException during async pull aborts without ERROR.
             class _Fatal(BaseException):
@@ -495,40 +516,9 @@ class TestQueryStream(TestBase):
                 async def __anext__(self):
                     raise _Fatal("halt")
 
-            t_fatal = SpanTracker(self.tracer.start_span("rpc.fatal"))
+            t_fatal = StreamTracker(self.tracer.start_span("rpc.fatal"))
             with self.assertRaises(_Fatal):
                 await TrackedAsyncStream(_FatalAsync(), t_fatal).__anext__()
             self.assertEqual(self.spans_named("rpc.fatal")[0].status.status_code, trace.StatusCode.UNSET)
-
-            # PendingAsyncStream error during resolution (Exception & BaseException).
-            async def fail_runtime():
-                await asyncio.sleep(0)
-                raise RuntimeError("connect failed")
-
-            t_err = SpanTracker(self.tracer.start_span("rpc.resolve_err"))
-            with self.assertRaises(RuntimeError):
-                await PendingAsyncStream(fail_runtime(), t_err)
-            self.assertEqual(self.spans_named("rpc.resolve_err")[0].status.status_code, trace.StatusCode.ERROR)
-
-            async def fail_base():
-                await asyncio.sleep(0)
-                raise _Fatal("cancelled")
-
-            t_base = SpanTracker(self.tracer.start_span("rpc.resolve_base"))
-            with self.assertRaises(_Fatal):
-                await PendingAsyncStream(fail_base(), t_base)
-            self.assertEqual(self.spans_named("rpc.resolve_base")[0].status.status_code, trace.StatusCode.UNSET)
-
-            # Unawaited PendingAsyncStream ends its tracker on GC.
-            async def never_awaited():
-                return SimpleNamespace()
-
-            coro = never_awaited()
-            t_gc = SpanTracker(self.tracer.start_span("rpc.gc"))
-            pending: PendingAsyncStream[object] | None = PendingAsyncStream(coro, t_gc)
-            del pending
-            gc.collect()
-            coro.close()
-            self.assertEqual(len(self.spans_named("rpc.gc")), 1)
 
         asyncio.run(run())
