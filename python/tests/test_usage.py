@@ -17,6 +17,7 @@ from wrapt import wrap_function_wrapper
 from opentelemetry import context, trace
 from opentelemetry.instrumentation import firestore as fs
 from opentelemetry.instrumentation.firestore import FirestoreInstrumentor
+from opentelemetry.instrumentation.firestore._recorder import _with_port
 
 from .fake_firestore import PROJECT, FakeFirestore
 
@@ -362,3 +363,18 @@ class TestLifecycle(TestBase):
         finally:
             FirestoreInstrumentor().uninstrument()
             DocumentReference.get = original_get  # type: ignore[method-assign]
+
+    def test_with_port_normalizes_ipv4_ipv6_schemes_and_unix(self) -> None:
+        self.assertIsNone(_with_port(None))
+        self.assertIsNone(_with_port(""))
+        self.assertIsNone(_with_port("https://"))
+        self.assertIsNone(_with_port("user@"))
+        self.assertEqual(_with_port("unix:/tmp/firestore.sock"), "unix:/tmp/firestore.sock")
+        self.assertEqual(_with_port("UNIX:/tmp/firestore.sock"), "UNIX:/tmp/firestore.sock")
+        self.assertEqual(_with_port("firestore.googleapis.com"), "firestore.googleapis.com:443")
+        self.assertEqual(_with_port("127.0.0.1:8086"), "127.0.0.1:8086")
+        self.assertEqual(_with_port("https://user@firestore.googleapis.com/path?q=1#f"), "firestore.googleapis.com:443")
+        self.assertEqual(_with_port("[::1]"), "[::1]:443")
+        self.assertEqual(_with_port("[::1]:8086"), "[::1]:8086")
+        self.assertEqual(_with_port("http://[::1]:8086/path"), "[::1]:8086")
+        self.assertEqual(_with_port("::1"), "[::1]:443")
