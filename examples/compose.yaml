@@ -8,9 +8,9 @@ services:
   lgtm:
     image: grafana/otel-lgtm:0.43.0
     ports:
-      - "3000:3000"   # Grafana
-      - "4317:4317"   # OTLP gRPC, for apps run outside Compose
-      - "4318:4318"   # OTLP HTTP
+      - "127.0.0.1:3000:3000"   # Grafana
+      - "127.0.0.1:4317:4317"   # OTLP gRPC, for apps run outside Compose
+      - "127.0.0.1:4318:4318"   # OTLP HTTP
     healthcheck:
       test: ["CMD", "/otel-lgtm/docker/healthcheck.sh"]
       interval: 2s
@@ -19,7 +19,7 @@ services:
   firestore:
     build: ./firestore-emulator
     ports:
-      - "8086:8086"
+      - "127.0.0.1:8086:8086"
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://127.0.0.1:8086"]
       interval: 2s

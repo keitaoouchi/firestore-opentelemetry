@@ -30,8 +30,15 @@ runs:
     - name: Start the emulator
       shell: bash
       run: |
-        java="${JAVA_HOME_21_X64:?This runner has no Java 21}/bin/java"
-        nohup "$java" -jar ~/.cache/firebase/emulators/cloud-firestore-emulator-*.jar \
-          --host=127.0.0.1 --port=8086 > "$RUNNER_TEMP/firestore-emulator.log" 2>&1 &
+        java_home="${JAVA_HOME_21_X64:-${JAVA_HOME_21_ARM64:-${JAVA_HOME:-}}}"
+        java="${java_home:?This runner has no Java 21}/bin/java"
+        shopt -s nullglob
+        jars=(~/.cache/firebase/emulators/cloud-firestore-emulator-*.jar)
+        if [ "${#jars[@]}" -ne 1 ]; then
+          echo "::error::Expected 1 emulator jar, found ${#jars[@]}"
+          exit 1
+        fi
+        nohup "$java" -jar "${jars[0]}" \
+          --host=127.0.0.1 --port=8086 </dev/null > "$RUNNER_TEMP/firestore-emulator.log" 2>&1 &
         for _ in $(seq 1 30); do curl -sf http://127.0.0.1:8086 > /dev/null && exit 0; sleep 1; done
         cat "$RUNNER_TEMP/firestore-emulator.log"; exit 1
