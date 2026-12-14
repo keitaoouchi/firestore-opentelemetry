@@ -26,9 +26,13 @@ from opentelemetry import trace
 
 from ._recorder import Recorder, Target, record_error
 from ._streams import (
+    RPC_ONLY,
+    FinishSpan,
+    StartSpan,
     StreamTracker,
     TrackedAsyncStream,
     TrackedStream,
+    _RpcOnly,
     in_lazy_operation,
     lazy_span,
     lazy_span_async,
@@ -258,16 +262,18 @@ def _lazy_wrapper(recorder: Recorder, op: Traced, gen: list[bool]) -> Callable[.
     def wrapper(wrapped: Any, instance: Any, args: Any, kwargs: Any) -> Any:
         results = wrapped(*args, **kwargs)
         name = span_name(args, kwargs)
-        if not gen[0] or not name or not is_instrumentation_enabled():
+        if not gen[0] or not is_instrumentation_enabled():
             return results
 
         target = kwargs.get("ref_or_query", args[0] if args else None)
         receiver = target if op.by_target and target is not None else instance
         should_count = op.doc_count and not _is_aggregation(receiver)
 
-        def start() -> Span | None:
+        def start() -> Span | _RpcOnly | None:
             if not gen[0] or not is_instrumentation_enabled() or in_lazy_operation():
                 return None
+            if not name:
+                return RPC_ONLY
             attributes = recorder.attributes(name, Target.of_client(_client_of(receiver)), _extra(recorder, receiver))
             return recorder.start_span(name, SpanKind.INTERNAL, attributes)
 
@@ -282,7 +288,7 @@ def _lazy_wrapper(recorder: Recorder, op: Traced, gen: list[bool]) -> Callable[.
     return wrapper
 
 
-async def _rewrap_awaited(results: Any, start: Callable[[], Span | None], finish: Callable[[Span, int], None]) -> Any:
+async def _rewrap_awaited(results: Any, start: StartSpan, finish: FinishSpan) -> Any:
     return _rewrap_lazy(await results, start, finish)
 
 
@@ -295,8 +301,8 @@ def _traced_stream_classes() -> tuple[type[Any], type[Any]]:
         def __init__(
             self,
             inner: StreamGenerator[Any],
-            start: Callable[[], Span | None],
-            finish: Callable[[Span, int], None],
+            start: StartSpan,
+            finish: FinishSpan,
         ) -> None:
             super().__init__(lazy_span(start, inner, finish), inner.explain_options)
 
@@ -307,8 +313,8 @@ def _traced_stream_classes() -> tuple[type[Any], type[Any]]:
         def __init__(
             self,
             inner: AsyncStreamGenerator[Any],
-            start: Callable[[], Span | None],
-            finish: Callable[[Span, int], None],
+            start: StartSpan,
+            finish: FinishSpan,
         ) -> None:
             self._inner = inner
             super().__init__(lazy_span_async(start, inner, finish), inner.explain_options)
@@ -326,7 +332,7 @@ def _traced_stream_classes() -> tuple[type[Any], type[Any]]:
     return _TracedStreamGenerator, _TracedAsyncStreamGenerator
 
 
-def _rewrap_lazy(results: Any, start: Callable[[], Span | None], finish: Callable[[Span, int], None]) -> Any:
+def _rewrap_lazy(results: Any, start: StartSpan, finish: FinishSpan) -> Any:
     """Put a span around lazy results, preserving the public StreamGenerator types."""
     # Imported here, not at the top: this module must import without
     # google-cloud-firestore installed, so the instrumentor can report it missing.

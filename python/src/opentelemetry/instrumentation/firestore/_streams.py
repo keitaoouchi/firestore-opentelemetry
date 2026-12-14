@@ -33,7 +33,14 @@ _logger = logging.getLogger(__name__)
 T = TypeVar("T")
 R = TypeVar("R")
 
-StartSpan = Callable[[], "Span | None"]
+
+class _RpcOnly:
+    """Sentinel returned by StartSpan to track child RPC streams without an operation span."""
+
+
+RPC_ONLY = _RpcOnly()
+
+StartSpan = Callable[[], "Span | _RpcOnly | None"]
 FinishSpan = Callable[[Span, int], None]
 
 
@@ -50,8 +57,9 @@ def register_tracker(tracker: StreamTracker) -> None:
         state.register(tracker)
 
 
-def _step_context(span: Span, state: OperationState) -> context_api.Context:
-    return context_api.set_value(OPERATION_STATE, state, trace.set_span_in_context(span))
+def _step_context(span: Span | None, state: OperationState) -> context_api.Context:
+    base = trace.set_span_in_context(span) if span is not None else None
+    return context_api.set_value(OPERATION_STATE, state, base)
 
 
 @types.coroutine
@@ -131,10 +139,10 @@ def _raise_thrown(args: tuple[Any, ...]) -> None:
 class _LazyRun:
     """Span and child-stream state for one lazy traversal."""
 
-    def __init__(self, span: Span, finish: FinishSpan) -> None:
+    def __init__(self, span: Span | None, finish: FinishSpan) -> None:
         self.span = span
         self.finish = finish
-        self.state = OperationState(lazy=True)
+        self.state = OperationState(lazy=span is not None)
         self.count = 0
         self.ended = False
         self._lock = threading.Lock()
@@ -150,12 +158,13 @@ class _LazyRun:
         try:
             self.state.end_children(aborted=aborted or exc is not None)
         finally:
-            try:
-                if isinstance(exc, Exception):
-                    record_error(self.span, exc)
-                self.finish(self.span, self.count)
-            finally:
-                self.span.end()
+            if self.span is not None:
+                try:
+                    if isinstance(exc, Exception):
+                        record_error(self.span, exc)
+                    self.finish(self.span, self.count)
+                finally:
+                    self.span.end()
 
 
 def lazy_span(start: StartSpan, inner: Generator[T, Any, Any], finish: FinishSpan) -> Generator[T, Any, Any]:
@@ -166,10 +175,10 @@ def lazy_span(start: StartSpan, inner: Generator[T, Any, Any], finish: FinishSpa
     ``inner`` is exhausted, raises, or the generator is closed. The return
     value of ``inner`` (Firestore uses it for explain metrics) is passed on.
     """
-    span = start()
-    if span is None:
+    started = start()
+    if started is None:
         return (yield from inner)
-    run = _LazyRun(span, finish)
+    run = _LazyRun(None if isinstance(started, _RpcOnly) else started, finish)
     caught_exc: BaseException | None = None
     exhausted = False
     try:
@@ -287,11 +296,11 @@ class _AsyncLazyGenerator(AsyncGenerator[T, Any]):
             return None
         if self._run is not None:
             return self._run
-        span = self._start()
-        if span is None:
+        started = self._start()
+        if started is None:
             self._passthrough = True
             return None
-        run = _LazyRun(span, self._finish)
+        run = _LazyRun(None if isinstance(started, _RpcOnly) else started, self._finish)
         self._run = run
         return run
 

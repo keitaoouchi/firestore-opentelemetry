@@ -104,6 +104,36 @@ class TestTransactionReads(InstrumentedTestCase):
 
         self.assertEqual([s.name for s in self.get_finished_spans()], ["BatchGetDocuments"])
 
+    def test_get_all_outside_a_transaction_ends_rpc_span_on_explicit_close(self) -> None:
+        tracer = self.tracer_provider.get_tracer(__name__)
+        with tracer.start_as_current_span("sync-req") as app:
+            gen = self.db.get_all([self.users.document("alice"), self.users.document("bob")])
+            first = next(gen)
+            self.assertEqual(first.id, "alice")
+            gen.close()
+
+        rpc = self.span("BatchGetDocuments")
+        self.assertEqual([s.name for s in self.get_finished_spans()], ["BatchGetDocuments", "sync-req"])
+        self.assertEqual(rpc.parent.span_id, app.get_span_context().span_id)
+        self.assertEqual(rpc.attributes["gcp.firestore.response_count"], 1)
+
+        self.memory_exporter.clear()
+
+        async def run_async() -> int:
+            async_users = self.fake.async_client.collection("users")
+            with tracer.start_as_current_span("async-req") as async_app:
+                agen = self.fake.async_client.get_all([async_users.document("alice"), async_users.document("bob")])
+                first_async = await agen.__anext__()
+                self.assertEqual(first_async.id, "alice")
+                await agen.aclose()
+                return async_app.get_span_context().span_id
+
+        parent_id = asyncio.run(run_async())
+        async_rpc = self.span("BatchGetDocuments")
+        self.assertEqual([s.name for s in self.get_finished_spans()], ["BatchGetDocuments", "async-req"])
+        self.assertEqual(async_rpc.parent.span_id, parent_id)
+        self.assertEqual(async_rpc.attributes["gcp.firestore.response_count"], 1)
+
 
 class TestBulkWriter(InstrumentedTestCase):
     def setUp(self) -> None:
