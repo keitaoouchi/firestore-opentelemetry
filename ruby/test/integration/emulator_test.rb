@@ -110,8 +110,6 @@ describe 'the rest of the instrumented surface on the emulator' do
     end
 
     run = span('Transaction.Run')
-    _(run.attributes['gcp.firestore.transaction_type']).must_equal 'READ_WRITE'
-    _(run.attributes['gcp.firestore.attempts_allowed']).must_equal 6
     %w[Transaction.Get.Document Transaction.Get.Query Transaction.Get.AggregationQuery Transaction.Commit].each do |name|
       _(child_of?(span(name), run)).must_equal true, "#{name} is not a child of Transaction.Run"
     end
@@ -136,17 +134,13 @@ describe 'the rest of the instrumented surface on the emulator' do
     _(child_of?(span('Transaction.Rollback'), span('Transaction.Run'))).must_equal true
   end
 
-  it 'parents BulkWriter commits on the scheduler thread to the enqueuing span' do
-    tracer = OpenTelemetry.tracer_provider.tracer('app')
+  it 'emits BatchWrite RPC spans for BulkWriter writes' do
     writer = db.bulk_writer
-    tracer.in_span('import') do
-      writer.set("#{collection}/bulk1", { n: 1 })
-      writer.flush
-    end
+    writer.set("#{collection}/bulk1", { n: 1 })
+    writer.flush
     writer.close
 
-    commit = span('BulkWriter.Commit')
-    _(child_of?(commit, span('import'))).must_equal true
-    _(child_of?(span('BatchWrite'), commit)).must_equal true
+    _(span_names).wont_include 'BulkWriter.Commit'
+    _(span('BatchWrite').kind).must_equal :client
   end
 end

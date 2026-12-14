@@ -57,18 +57,7 @@ module OpenTelemetry
         module Client
           extend Patch
 
-          traces :transaction,
-                 as: 'Transaction.Run',
-                 attributes: lambda { |*, max_retries: nil, **|
-                   retries = max_retries.is_a?(Integer) ? max_retries : 5
-                   {
-                     'gcp.firestore.transaction_type' => 'READ_WRITE',
-                     'gcp.firestore.attempts_allowed' => retries + 1
-                   }
-                 }
-          traces :read_only_transaction,
-                 as: 'Transaction.Run',
-                 attributes: { 'gcp.firestore.transaction_type' => 'READ_ONLY' }
+          traces :transaction, :read_only_transaction, as: 'Transaction.Run'
         end
 
         # Prepended to Google::Cloud::Firestore::Transaction: reads and writes inside a transaction.
@@ -77,7 +66,7 @@ module OpenTelemetry
 
           # Transaction#get reads a document eagerly, but returns a lazy
           # Enumerator for a query, mirroring Query#get.
-          document = lambda do |target, *|
+          document = lambda do |target = nil, *|
             case target
             when ::Google::Cloud::Firestore::DocumentReference then true
             when String, Symbol
@@ -88,11 +77,11 @@ module OpenTelemetry
           end
 
           traces :get, :run,
-                 as: ->(target, *) { document.call(target) ? 'Transaction.Get.Document' : 'Transaction.Get.Query' },
-                 lazy: ->(target, *) { !document.call(target) },
+                 as: ->(target = nil, *) { document.call(target) ? 'Transaction.Get.Document' : 'Transaction.Get.Query' },
+                 lazy: ->(target = nil, *) { !document.call(target) },
                  counts: 'gcp.firestore.doc_count',
                  target: true,
-                 path: ->(target, *) { document.call(target) }
+                 path: ->(target = nil, *) { document.call(target) }
           traces :get_all, :get_docs, :get_documents, :find,
                  as: 'Transaction.Get.Documents', lazy: true, counts: 'gcp.firestore.doc_count'
           traces :get_aggregate, as: 'Transaction.Get.AggregationQuery', lazy: true, target: true
@@ -116,52 +105,14 @@ module OpenTelemetry
           rpc :batch_write,         as: 'BatchWrite'
         end
 
-        # Client#transaction retries by building a new Transaction through
-        # Transaction.from_client and re-running the block. That call is the
-        # only place a retry is visible from outside, so every call after the
-        # first within one Transaction.Run becomes an event on that span.
-        # (previous_transaction can't be the signal: it is nil when the failed
-        # attempt never got as far as BeginTransaction.)
-        module TransactionRetry
-          def from_client(client, **options)
-            operation = SpanRecorder.current_operation
-            if operation&.receiver.equal?(client)
-              attempts = operation.state[:attempts] = operation.state.fetch(:attempts, 0) + 1
-              OpenTelemetry::Trace.current_span.add_event('Initiate transaction retry') if attempts > 1
-            end
-            super
-          end
-        end
-
-        # BulkWriter commits batches on Concurrent::ThreadPoolExecutor threads,
-        # where the context of the code that enqueued the write is gone.
-        # Each operation remembers the context it was created in...
-        module BulkWriterOperation
-          def initialize(write, retries)
-            super
-            @otel_firestore_context = Context.current
-          end
-        end
-
-        # ...and the batch commit restores it on the worker thread.
-        module BulkCommitBatch
-          def commit
-            contexts = operations.filter_map { |op| op.instance_variable_get(:@otel_firestore_context) }
-            return super if contexts.empty?
-
-            SpanRecorder.batch('BulkWriter.Commit', service: @service, contexts: contexts) { super }
-          end
-        end
-
         # Patches written with the Patch DSL, keyed by the class they are prepended to.
         DECLARATIVE = %i[DocumentReference CollectionReference Query CollectionGroup AggregateQuery Batch Client Transaction Service].freeze
 
         def self.apply
           firestore = ::Google::Cloud::Firestore
-          (DECLARATIVE + %i[BulkWriterOperation BulkCommitBatch]).each do |name|
+          DECLARATIVE.each do |name|
             firestore.const_get(name).prepend(const_get(name)) if firestore.const_defined?(name, false)
           end
-          firestore::Transaction.singleton_class.prepend(TransactionRetry) if firestore.const_defined?(:Transaction, false)
         end
       end
     end

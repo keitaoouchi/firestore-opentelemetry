@@ -50,103 +50,20 @@ describe 'Using firestore-opentelemetry' do
       _(current.uniq).must_equal ['Query.Get']
     end
 
-    it 'runs Enumerator#each and #map blocks inside the caller span, not the operation span' do
-      tracer = OpenTelemetry.tracer_provider.tracer('test')
-      seen = []
-      enum = db.col('users').get
-      tracer.in_span('caller') do
-        enum.each { |_| seen << OpenTelemetry::Trace.current_span.name }
-      end
-      tracer.in_span('caller-map') do
-        db.col('users').get.map { |_| seen << OpenTelemetry::Trace.current_span.name }
-      end
-
-      _(seen).must_equal %w[caller caller caller caller-map caller-map caller-map]
-    end
-
-    it 'parents derived enumerator pulls to the span current at the first read' do
-      tracer = OpenTelemetry.tracer_provider.tracer('test')
-
-      derived = db.col('users').get.with_index
-      tracer.in_span('req-with-index') { derived.next }
-      loop { derived.next }
-
-      mapped = db.col('users').get.map
-      tracer.in_span('req-map') { mapped.next }
-      loop { mapped.next }
-
-      lazy_enum = db.col('users').get.lazy.map { |d| d }
-      tracer.in_span('req-lazy') { lazy_enum.next }
-      loop { lazy_enum.next }
-
-      gets = spans.select { |s| s.name == 'Query.Get' }
-      _(gets.map(&:parent_span_id)).must_equal [
-        span('req-with-index').span_id,
-        span('req-map').span_id,
-        span('req-lazy').span_id
-      ]
-    end
-
-    it 'closes spans LIFO and keeps doc_count when derived or foreign enumerators are garbage collected' do
-      source = db.col('users').get
-      Thread.new do
-        derived = source.with_index
-        derived.next
-      end.join
-      GC.start
-
-      _(spans.map(&:name)).must_equal ['RunQuery', 'Query.Get']
-      _(span('Query.Get').attributes['gcp.firestore.doc_count']).must_equal 1
-
-      EXPORTER.reset
-      Thread.new do
-        inner = db.col('users').get
-        foreign = Enumerator.new { |y| inner.each { |d| y << d } }
-        foreign.next
-      end.join
-      GC.start
-
-      _(spans.map(&:name)).must_equal ['RunQuery', 'Query.Get']
-      _(span('Query.Get').attributes['gcp.firestore.doc_count']).must_equal 1
-    end
-
-    it 'counts peek followed by next once and preserves first-read parenting on dup and clone' do
+    it 'parents Enumerator iteration to the span current when iteration starts' do
       tracer = OpenTelemetry.tracer_provider.tracer('test')
       enum = db.col('users').get
-      enum.peek
-      enum.next
-      loop { enum.next }
-      _(span('Query.Get').attributes['gcp.firestore.doc_count']).must_equal 3
+      tracer.in_span('caller') { enum.to_a }
 
-      EXPORTER.reset
-      base = db.col('users').get
-      dup_enum = base.dup
-      clone_enum = base.clone
-      tracer.in_span('req-dup') { dup_enum.next }
-      tracer.in_span('req-clone') { clone_enum.next }
-      dup_enum.rewind
-      clone_enum.rewind
-
-      gets = spans.select { |s| s.name == 'Query.Get' }
-      _(gets.map(&:parent_span_id)).must_equal [span('req-dup').span_id, span('req-clone').span_id]
-    end
-
-    it 'parents a query read with Enumerator#next to the span current at the first read' do
-      enum = db.col('users').get
-      tracer = OpenTelemetry.tracer_provider.tracer('test')
-      tracer.in_span('request') { enum.next }
-      loop { enum.next }
-
-      _(span('Query.Get').parent_span_id).must_equal span('request').span_id
+      _(span('Query.Get').parent_span_id).must_equal span('caller').span_id
       _(span('RunQuery').parent_span_id).must_equal span('Query.Get').span_id
     end
 
-    it 'ends the spans of a query read with Enumerator#next and then abandoned' do
+    it 'returns an untouched Enumerator without adding foreign instance variables or methods' do
       enum = db.col('users').get
-      enum.next
-      enum.rewind
 
-      _(spans.map(&:name)).must_equal ['RunQuery', 'Query.Get']
+      _(enum.instance_variables).must_be_empty
+      _(enum.singleton_methods).must_be_empty
     end
 
     it 'adds attributes identifying the database to every span' do
@@ -182,25 +99,21 @@ describe 'Using firestore-opentelemetry' do
       _(span('DocumentReference.Get').attributes['gcp.firestore.settings.host']).must_equal 'firestore.googleapis.com:443'
     end
 
-    it 'normalizes portless custom endpoints to port 443' do
-      custom_db = Google::Cloud::Firestore::Client.new(
-        Google::Cloud::Firestore::Service.new(host: 'custom.firestore.example.com')
-      )
-      custom_db.doc('users/alice').get
+    it 'normalizes portless, gRPC-scheme, and credentialed endpoints safely' do
+      [
+        ['custom.firestore.example.com', 'custom.firestore.example.com:443'],
+        ['dns:///firestore.googleapis.com:443', 'firestore.googleapis.com:443'],
+        ['https://user:secret@firestore.example.com/v1?x=1', 'firestore.example.com:443']
+      ].each do |raw, expected|
+        EXPORTER.reset
+        custom_db = Google::Cloud::Firestore::Client.new(Google::Cloud::Firestore::Service.new(host: raw))
+        custom_db.doc('users/alice').get
 
-      _(span('DocumentReference.Get').attributes['gcp.firestore.settings.host'])
-        .must_equal 'custom.firestore.example.com:443'
+        _(span('DocumentReference.Get').attributes['gcp.firestore.settings.host']).must_equal expected
+      end
     end
 
-    it 'does not mark spans ERROR for exceptions raised in Enumerator iteration' do
-      _ { db.col('users').get.each_with_index { |_, i| raise 'user boom' if i.zero? } }.must_raise RuntimeError
-
-      _(span('RunQuery').status.code).must_equal OpenTelemetry::Trace::Status::UNSET
-      _(span('Query.Get').status.code).must_equal OpenTelemetry::Trace::Status::UNSET
-      _(span('Query.Get').attributes['gcp.firestore.doc_count']).must_equal 1
-    end
-
-    it 'marks only the operation span ERROR when a direct block raises' do
+    it 'marks only the operation span ERROR when a block raises' do
       _ { db.col('users').get { raise 'user boom' } }.must_raise RuntimeError
 
       _(span('RunQuery').status.code).must_equal OpenTelemetry::Trace::Status::UNSET
@@ -257,6 +170,15 @@ describe 'Using firestore-opentelemetry' do
         .must_equal('app.tenant_id' => 't-42', 'app.feature' => 'signup')
       _(outer.attributes).wont_include 'app.feature'
     end
+
+    it 'returns frozen attributes so callers cannot mutate shared Context state' do
+      fs = OpenTelemetry::Instrumentation::Firestore
+      _(fs.attributes).must_be :frozen?
+
+      ctx = fs.context_with_attributes({ 'app.job' => 'nightly' })
+      _(fs.attributes(ctx)).must_be :frozen?
+    end
+
     it 'lets a context built with context_with_attributes be activated elsewhere' do
       fs = OpenTelemetry::Instrumentation::Firestore
       context = fs.context_with_attributes({ 'app.job' => 'nightly' })
@@ -283,27 +205,6 @@ describe 'Using firestore-opentelemetry' do
   end
 
   describe 'options' do
-    describe 'rpc_spans: :event' do
-      let(:config) { { rpc_spans: :event } }
-
-      it 'records RPCs as events on the operation span instead of child spans' do
-        db.col('users').get.to_a
-
-        _(spans.map(&:name)).must_equal ['Query.Get']
-        _(span('Query.Get').events.map(&:name))
-          .must_equal ['Firestore.RunQuery: Start', 'Firestore.RunQuery: Completed']
-      end
-
-      it 'emits Completed on streaming BatchGetDocuments stopped early by DocumentReference#get' do
-        db.doc('users/alice').get
-
-        _(spans.map(&:name)).must_equal ['DocumentReference.Get']
-        events = span('DocumentReference.Get').events
-        _(events.map(&:name)).must_equal ['Firestore.BatchGetDocuments: Start', 'Firestore.BatchGetDocuments: Completed']
-        _(events.last.attributes['gcp.firestore.response_count']).must_equal 1
-      end
-    end
-
     describe 'peer_service' do
       let(:config) { { peer_service: 'firestore-main' } }
 
@@ -327,12 +228,6 @@ describe 'Using firestore-opentelemetry' do
           _(span('DocumentReference.Get').attributes['gcp.firestore.document_path']).must_equal 'users/alice'
         end
       end
-    end
-
-    it 'falls back to the default for invalid values, as all contrib gems do' do
-      instrumentation.instance_variable_set(:@installed, false)
-      instrumentation.install(rpc_spans: :bogus)
-      _(instrumentation.config[:rpc_spans]).must_equal :span
     end
   end
 end

@@ -90,18 +90,10 @@ describe 'instrumented operations' do
       end
 
       run = span('Transaction.Run')
-      _(run.attributes['gcp.firestore.transaction_type']).must_equal 'READ_WRITE'
-      _(run.attributes['gcp.firestore.attempts_allowed']).must_equal 6
       %w[Transaction.Get.Document Transaction.Get.Query Transaction.Get.AggregationQuery Transaction.Commit].each do |name|
         _(child_of?(span(name), run)).must_equal true, "#{name} is not a child of Transaction.Run"
       end
       _(span('Transaction.Get.AggregationQuery').attributes['db.collection.name']).must_equal 'users'
-    end
-
-    it 'records gcp.firestore.attempts_allowed from max_retries' do
-      db.transaction(max_retries: 2) { |tx| tx.set('users/bob', { name: 'Bob' }) }
-
-      _(span('Transaction.Run').attributes['gcp.firestore.attempts_allowed']).must_equal 3
     end
 
     it 'records nested transactions, nested block reads, and leading-slash document paths' do
@@ -144,14 +136,15 @@ describe 'instrumented operations' do
       _(spans.map(&:name).count('Transaction.Get.Documents')).must_equal 2
     end
 
-    it 'records an event on Transaction.Run for each retry' do
+    it 'traces retried transaction commits under Transaction.Run' do
       db.service.fail_next(Google::Cloud::AbortedError.new('ABORTED'), count: 2)
 
       db.transaction { |tx| tx.set('users/bob', { name: 'Bob' }) }
 
       run = span('Transaction.Run')
-      _(run.events.map(&:name).count('Initiate transaction retry')).must_equal 2
-      _(spans.map(&:name).count('Transaction.Commit')).must_equal 3
+      commits = spans.select { |s| s.name == 'Transaction.Commit' }
+      _(commits.size).must_equal 3
+      _(commits.all? { |c| child_of?(c, run) }).must_equal true
     end
 
     it 'traces the rollback when the block raises' do
@@ -161,15 +154,15 @@ describe 'instrumented operations' do
       _(span('Transaction.Run').status.code).must_equal OpenTelemetry::Trace::Status::ERROR
     end
 
-    it 'marks read-only transactions' do
+    it 'traces read-only transactions as Transaction.Run' do
       db.read_only_transaction { |tx| tx.get('users/alice') }
 
-      _(span('Transaction.Run').attributes['gcp.firestore.transaction_type']).must_equal 'READ_ONLY'
+      _(child_of?(span('Transaction.Get.Document'), span('Transaction.Run'))).must_equal true
     end
   end
 
   describe 'BulkWriter' do
-    it 'parents the commit on the batch thread to the span that enqueued the write' do
+    it 'emits BatchWrite RPC spans only without BulkWriter.Commit' do
       tracer = OpenTelemetry.tracer_provider.tracer('app')
       tracer.in_span('import') do
         writer = db.bulk_writer
@@ -177,32 +170,9 @@ describe 'instrumented operations' do
         writer.flush
       end
 
-      commit = span('BulkWriter.Commit')
-      _(child_of?(commit, span('import'))).must_equal true
-      _(child_of?(span('BatchWrite'), commit)).must_equal true
-    end
-
-    it 'links the commit to every other span whose writes share the batch' do
-      tracer = OpenTelemetry.tracer_provider.tracer('app')
-      writer = db.bulk_writer
-      tracer.in_span('first') { writer.set('users/a', { n: 1 }) }
-      tracer.in_span('second') { writer.set('users/b', { n: 2 }) }
-      writer.flush
-
-      commit = span('BulkWriter.Commit')
-      _(child_of?(commit, span('first'))).must_equal true
-      _(commit.links.map { |l| l.span_context.span_id }).must_equal [span('second').span_id]
-    end
-
-    it 'carries with_attributes from the enqueuing thread to the commit' do
-      OpenTelemetry::Instrumentation::Firestore.with_attributes('app.job' => 'import') do
-        writer = db.bulk_writer
-        writer.set('users/a', { n: 1 })
-        writer.flush
-      end
-
-      _(span('BulkWriter.Commit').attributes['app.job']).must_equal 'import'
-      _(span('BatchWrite').attributes['app.job']).must_equal 'import'
+      _(spans.map(&:name)).wont_include 'BulkWriter.Commit'
+      _(span('BatchWrite').kind).must_equal :client
+      _(span('BatchWrite').parent_span_id).must_equal OpenTelemetry::Trace::INVALID_SPAN_ID
     end
   end
 end

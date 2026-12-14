@@ -8,6 +8,10 @@ OpenTelemetry instrumentation for [google-cloud-firestore](https://github.com/go
 > Python and PHP packages. Its `ruby/` directory is mirrored, read-only, to
 > [firestore-opentelemetry-ruby](https://github.com/keitaoouchi/firestore-opentelemetry-ruby). Please open issues and pull requests in the monorepo.
 
+> Note on namespaces: this gem defines `OpenTelemetry::Instrumentation::Firestore` to match the
+> opentelemetry-ruby-contrib convention. It cannot be installed alongside an official
+> `opentelemetry-instrumentation-firestore` gem if one is published in the future.
+
 It emits two layers of spans, using the same span names and `gcp.firestore.*` attributes
 as the official Java and Node.js clients:
 
@@ -48,7 +52,6 @@ For a runnable example that sends traces to Grafana Tempo, see
 
 | Option | Default | Description |
 |---|---|---|
-| `rpc_spans` | `:span` | `:span` emits RPCs as child spans. `:event` records them as events on the operation span instead, like the Node.js client, for fewer spans. |
 | `peer_service` | `nil` | Value for the `peer.service` attribute. |
 | `record_document_paths` | `false` | Adds `gcp.firestore.document_path` to document operations. Off by default because paths often contain user IDs. |
 
@@ -86,18 +89,15 @@ User-supplied attributes take precedence over generated ones.
 | `Transaction.Run` | internal | `Client#transaction`, `Client#read_only_transaction` |
 | `Transaction.Get.Document` / `.Query` / `.Documents` / `.AggregationQuery` | internal | `Transaction#get` (`#run`), `#get_all` (and aliases), `#get_aggregate` |
 | `Transaction.Commit` / `.Rollback` | internal | `Transaction#commit`, `#rollback` |
-| `BulkWriter.Commit` | internal | each batch a `BulkWriter` sends, on its worker thread |
-| `BatchGetDocuments`, `RunQuery`, `RunAggregationQuery`, `ListDocuments`, `ListCollectionIds`, `PartitionQuery`, `BeginTransaction`, `Commit`, `Rollback`, `BatchWrite` | client | every RPC |
+| `BatchGetDocuments`, `RunQuery`, `RunAggregationQuery`, `ListDocuments`, `ListCollectionIds`, `PartitionQuery`, `BeginTransaction`, `Commit`, `Rollback`, `BatchWrite` | client | every RPC (including `BulkWriter` `BatchWrite` calls) |
 
 Which operations get a span, and why, is decided for all languages at once; see
-[Supported operations](https://github.com/keitaoouchi/firestore-opentelemetry#supported-operations). With RPC spans on, the internal
+[Supported operations](https://github.com/keitaoouchi/firestore-opentelemetry#supported-operations). The internal
 `PartitionQuery` span holds one client span of the same name per page of partitions.
 
-Each retry inside `Client#transaction` adds an `Initiate transaction retry` event to `Transaction.Run`.
-
-`BulkWriter` sends its writes from background threads. `BulkWriter.Commit` is parented to the
-span that enqueued the first write in the batch, and linked to the spans that enqueued the others,
-so with_attributes and the trace carry over to the worker thread.
+`BulkWriter` emits `BatchWrite` RPC spans only (no `BulkWriter.Commit` operation span or cross-thread
+context propagation). Lazy `Enumerator` calls (`Query#get` without a block) emit spans when iterated
+via `#each` / `#to_a` / `#map`; external `Fiber` iteration (`#next` / `#peek`) is out of scope.
 
 ## Attributes
 
@@ -109,9 +109,10 @@ so with_attributes and the trace carry over to the worker thread.
 | `gcp.resource.name` | all | `//firestore.googleapis.com/projects/{project}/databases/{database}` |
 | `gcp.firestore.settings.project_id` / `.database_id` / `.host` | all | from the client's settings |
 | `gcp.firestore.doc_count` | `Query.Get`, `Transaction.Get.*` | documents returned |
-| `gcp.firestore.transaction_type` | `Transaction.Run` | `READ_WRITE` or `READ_ONLY` |
+| `gcp.firestore.response_count` | streaming RPC spans | responses received |
 | `gcp.firestore.document_path` | document operations | only with `record_document_paths: true` |
 | `peer.service` | all | only with `peer_service` set |
+| `error.type` | failed spans | the exception's class |
 
 The database semantic conventions don't define Firestore yet; see [docs/design.md](docs/design.md#database-semantic-conventions)
 for how the `db.*` values were chosen.
